@@ -68,6 +68,30 @@ def test_规划结果校验地点并限定数量() -> None:
     assert llm.calls == 1
 
 
+def test_非法枚举与越界数值被归一化而不是整批丢弃() -> None:
+    """模型自造 kind / 越界分钟数只修正这一条，不该让整批落兜底池。"""
+    llm = FakeLLM(
+        {
+            "activities": [
+                {
+                    "title": "把工具理一理",
+                    "place": "cabin",
+                    "kind": "tidy",
+                    "expected_minutes": 999,
+                    "interruptibility": "whatever",
+                }
+            ]
+        }
+    )
+    planner = LifePlanner(_llm(llm), ShipAdapter(GRAPH))
+    plans = asyncio_run(planner.plan(place="cabin", energy=0.8, now=NOW, recent=[]))
+
+    assert [item.title for item in plans] == ["把工具理一理"]
+    assert plans[0].kind == "organize"
+    assert plans[0].expected_minutes == 180
+    assert plans[0].interruptibility == "medium"
+
+
 def test_调用失败时落兜底池() -> None:
     llm = FakeLLM(RuntimeError("timeout"))
     planner = LifePlanner(_llm(llm), ShipAdapter(GRAPH))

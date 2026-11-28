@@ -255,6 +255,15 @@ class DecisionService(Service):
             name=self.label, healthy=False, state=self.state, detail=detail, extra=extra
         )
 
+    def available(self, backend: Backend | None = None) -> bool:
+        """端点是否已启用（只读内存状态，不发请求）。
+
+        与 `LLMService.available` 同一语义：供调用方在「显式配了 decision 但没启用」
+        时提前回退，而不是每次调用都撞一次 DecisionConfigError。
+        """
+        name: Backend = "laya" if backend is None else backend
+        return name in self._clients
+
     # ---------- 调用能力 ----------
 
     async def predict(

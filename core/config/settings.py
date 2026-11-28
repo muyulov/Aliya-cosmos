@@ -480,7 +480,9 @@ class AgentWorldLLMSettings(_AgentConfigNode):
     model: str | None = None
     #: None 表示跟随端点默认值
     temperature: float | None = Field(default=0.4, ge=0, le=2)
-    max_tokens: int | None = Field(default=1200, ge=1)
+    #: 结构化输出上限。世界推理要写满 3 条假设 + 3 个行动窗口，
+    #: 1200 会被截断成不完整 JSON（日志里输出 token 恰好顶到上限），故留足余量。
+    max_tokens: int | None = Field(default=2400, ge=1)
 
 
 class AgentWorldSettings(_AgentConfigNode):

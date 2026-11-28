@@ -17,6 +17,8 @@ from collections.abc import Coroutine, Sequence
 from datetime import datetime, timedelta
 from typing import ClassVar, Literal, cast, override
 
+from pydantic import BaseModel, field_validator
+
 from agent.cosmos.contracts import (
     ActivityInfo,
     Availability,
@@ -65,6 +67,38 @@ PUSH_INTERVALS: dict[str, float] = {
 #: 情绪打分的档位：decision 端点用
 MOOD_CRITERIA: tuple[str, ...] = ("很低", "偏低", "一般", "偏高", "很高")
 MOOD_INSTRUCTIONS = "判断这段话里说话人的情绪积极程度"
+
+#: LLM 打分提示词；json_object 模式要求提示词里出现 json 字样
+_MOOD_LLM_PROMPT = (
+    "判断下面这段话里说话人的情绪。只输出一个 json 对象，字段："
+    "valence（-1 到 1 的愉快程度）、energy（0 到 1 的精神程度）、"
+    "confidence（0 到 1 的把握）。不要解释，不要 Markdown。"
+)
+
+
+def _as_float(value: object) -> float:
+    """非数值一律当 0，避免模型给 null 或字符串时打断打分。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value)
+
+
+class _MoodDraft(BaseModel):
+    """LLM 打分的最小结构：越界数值夹到合法区间，不因为一次越界整批判失败。"""
+
+    valence: float = 0.0
+    energy: float = 0.0
+    confidence: float = 0.0
+
+    @field_validator("valence", mode="before")
+    @classmethod
+    def _clamp_valence(cls, value: object) -> float:
+        return max(-1.0, min(1.0, _as_float(value)))
+
+    @field_validator("energy", "confidence", mode="before")
+    @classmethod
+    def _clamp_unit(cls, value: object) -> float:
+        return max(0.0, min(1.0, _as_float(value)))
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -119,6 +153,8 @@ class PresenceService(Service):
         self._typing_started_at: datetime | None = None
         self._typing_paused_at: datetime | None = None
         self._mood: MoodInfo = MoodInfo()
+        #: decision 端点未启用时回退 LLM，只告警一次，避免每条消息刷屏
+        self._mood_fallback_warned: bool = False
         self._awaiting_task_id: str | None = None
         self._awaiting_since: datetime | None = None
         self._pending_count: int = 0
@@ -238,13 +274,29 @@ class PresenceService(Service):
         if changed:
             self._mark_changed({"mood"})
 
+    def _decision_available(self) -> bool:
+        """decision 端点没启用时回退 LLM；只告警一次，避免每条消息刷屏。"""
+        backend = self._presence.mood.backend
+        if self._decision.available(backend):
+            return True
+        if not self._mood_fallback_warned:
+            self._mood_fallback_warned = True
+            self.log.warning("情绪打分端点未启用，回退 LLM", 后端=backend)
+        return False
+
     async def update_mood(self, messages: Sequence[str]) -> None:
         """基于最近消息打分；失败只告警，不影响主链路，也不记日志正文。"""
         if not messages or self._presence.mood.provider == "off":
             return
         text = "\n".join(messages)
+        # 配置写了 decision 但端点没启用时，不值得每次都撞一次 DecisionConfigError
+        provider: Literal["decision", "llm"] = (
+            "decision"
+            if self._presence.mood.provider == "decision" and self._decision_available()
+            else "llm"
+        )
         try:
-            if self._presence.mood.provider == "decision":
+            if provider == "decision":
                 answer = await self._decision.rate(
                     text, MOOD_INSTRUCTIONS, MOOD_CRITERIA, backend=self._presence.mood.backend
                 )
@@ -257,15 +309,18 @@ class PresenceService(Service):
                     updated_at=self._now(),
                 )
             else:
-                result = await self._llm.chat_structured(
-                    [{"role": "user", "content": text}], MoodInfo
+                draft = await self._llm.chat_structured(
+                    [{"role": "user", "content": f"{_MOOD_LLM_PROMPT}\n\n{text}"}],
+                    _MoodDraft,
+                    max_tokens=120,
                 )
-                candidate = result.model_copy(
-                    update={
-                        "source": "llm",
-                        "evidence_count": len(messages),
-                        "updated_at": self._now(),
-                    }
+                candidate = MoodInfo(
+                    valence=draft.valence,
+                    energy=draft.energy,
+                    confidence=draft.confidence,
+                    source="llm",
+                    evidence_count=len(messages),
+                    updated_at=self._now(),
                 )
         except Exception as exc:
             # 只记类型与消息，不记情绪数值与正文

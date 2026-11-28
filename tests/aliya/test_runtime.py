@@ -678,6 +678,45 @@ async def test_event_report_uses_notify_with_real_payload(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_活动回合投到最近活跃会话而不是空会话(tmp_path: Path) -> None:
+    """活动回合没有自己的会话：投到最近会话，且不占用主动消息额度。"""
+    control = FakeControl()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=FakeLLM(),
+        config=make_config(tmp_path),
+    )
+    runtime._last_session_id = "web"
+    turn = TurnContext(origin="activity", proactive=True, silent=True)
+    runtime._bind_turn(turn)
+
+    accepted = await runtime._send(turn, "刚把旧手册翻到一半。")
+
+    assert accepted is True
+    assert control.delivered == ["刚把旧手册翻到一半。"]
+    assert control.proactive == []
+
+
+@pytest.mark.asyncio
+async def test_活动回合没有会话时跳过投递(tmp_path: Path) -> None:
+    """连最近会话都没有时宁可不说，也不要发进空 session。"""
+    control = FakeControl()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=FakeLLM(),
+        config=make_config(tmp_path),
+    )
+    turn = TurnContext(origin="activity", proactive=True, silent=True)
+    runtime._bind_turn(turn)
+
+    accepted = await runtime._send(turn, "刚把旧手册翻到一半。")
+
+    assert accepted is False
+    assert control.delivered == []
+    assert control.proactive == []
+
+
+@pytest.mark.asyncio
 async def test_start_primes_desktop_presence_and_world(tmp_path: Path) -> None:
     control = StatefulControl()
     llm = FakeLLM()

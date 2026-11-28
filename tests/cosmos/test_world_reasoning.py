@@ -131,7 +131,7 @@ async def test_提示词只列出当前可用的信号() -> None:
     # 请求参数来自 world.llm 配置；model=None 表示沿用端点模型
     assert llm.kwargs[0]["model"] is None
     assert llm.kwargs[0]["temperature"] == 0.4
-    assert llm.kwargs[0]["max_tokens"] == 1200
+    assert llm.kwargs[0]["max_tokens"] == 2400
 
 
 async def test_可单独指定更便宜的模型() -> None:
@@ -203,8 +203,8 @@ async def test_结构非法时只补一次严格提示() -> None:
     assert llm.calls == 2
     assert "上一次输出不符合要求" in cast(str, llm.messages[1][0]["content"])
     # 修复时放宽输出上限，避免截断导致的失败原样重演
-    assert llm.kwargs[0]["max_tokens"] == 1200
-    assert llm.kwargs[1]["max_tokens"] == 2400
+    assert llm.kwargs[0]["max_tokens"] == 2400
+    assert llm.kwargs[1]["max_tokens"] == 4800
     assert result.hypotheses
 
 

@@ -1512,7 +1512,12 @@ class AliyaRuntime:
         return accepted
 
     async def _send(self, turn: TurnContext, text: str) -> bool:
-        """按回合来源选择通道：用户回复 / 主动消息 / 事件汇报。"""
+        """按回合来源选择通道：用户回复 / 主动消息 / 事件汇报。
+
+        独立活动（origin=activity）没有自己的会话，投到最近活跃会话；没有会话时
+        跳过而不是落进 deliver 的空 session。活动中的发言也不走主动通道，
+        否则会消耗「主动找用户」的每日/每小时额度。
+        """
         prepared = await self._prepare_outbound(text)
         if not prepared:
             return False
@@ -1521,10 +1526,14 @@ class AliyaRuntime:
         elif turn.origin == "event":
             receipt = await self._control.notify(prepared)
         else:
-            await self._control.deliver(prepared, session_id=turn.session_id)
+            session_id = turn.session_id or self._last_session_id
+            if not session_id:
+                log.debug("回合没有可用会话，跳过投递", 来源=turn.origin)
+                return False
+            await self._control.deliver(prepared, session_id=session_id)
             log.debug(
                 "回复已投递",
-                会话=turn.session_id,
+                会话=session_id,
                 字数=len(prepared),
                 消息=turn.message_id or "-",
             )

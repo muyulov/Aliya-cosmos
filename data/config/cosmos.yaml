@@ -244,7 +244,7 @@ agent:
       llm:
         model: null # null = 沿用 llm.chat.model；填同一端点上的便宜模型名即可单独降本
         temperature: 0.4 # 低温度换稳定结论；null 表示跟随端点默认值
-        max_tokens: 1200 # 结构化输出上限；过小会导致 JSON 被截断
+        max_tokens: 2400 # 结构化输出上限；过小会导致 JSON 被截断（1200 会顶满截断）
       ttl_seconds: 600 # 结果缓存与 stale 判定共用这个时长
       failure_backoff_seconds: 300 # 连续 3 次失败后暂停，避免持续打爆端口
       max_hypotheses: 3 # 最多保留 3 条；端口多给会被截断并 WARNING

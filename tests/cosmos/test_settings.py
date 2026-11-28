@@ -52,7 +52,7 @@ def test_仓库配置骨架可加载() -> None:
     settings = load_settings()
     assert settings.agent.cosmos.agents[0].id == "echo"
     assert settings.agent.cosmos.world.enabled is True
-    assert settings.agent.cosmos.world.llm.max_tokens == 1200
+    assert settings.agent.cosmos.world.llm.max_tokens == 2400
 
 
 @pytest.mark.parametrize(

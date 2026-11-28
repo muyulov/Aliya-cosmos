@@ -139,6 +139,44 @@ async def test_情绪低置信度不给结论(settings: Settings, bus: BusServic
     assert "情绪" not in snapshot.readable.summary
 
 
+async def test_情绪打分端点未启用时回退_llm(settings: Settings, bus: BusService) -> None:
+    """配置写 decision 但端点没启用：回退 LLM，而不是每条消息撞 DecisionConfigError。"""
+
+    class FakeMoodLLM:
+        calls: int = 0
+
+        async def chat_structured(
+            self, _messages: object, schema: object, *, max_tokens: int | None = None
+        ) -> object:
+            _ = max_tokens
+            self.calls += 1
+            # 故意给越界数值，验证草稿模型会夹到合法区间
+            return cast("object", schema).model_validate(  # pyright: ignore[reportAttributeAccessIssue]
+                {"valence": 2.0, "energy": -1.0, "confidence": 0.9}
+            )
+
+    settings.agent.cosmos.presence.mood.provider = "decision"
+    clock = FakeClock()
+    llm = FakeMoodLLM()
+    decision = DecisionService(settings.decision)  # 没有 start，两个端点都没启用
+    presence = PresenceService(
+        cast("ClockService", cast("object", clock)),
+        decision,
+        cast("LLMService", cast("object", llm)),
+        bus,
+        settings.agent,
+    )
+
+    await presence.update_mood(["今天心情不错"])
+
+    assert llm.calls == 1
+    mood = presence.snapshot().fields.mood
+    assert mood.source == "llm"
+    assert mood.valence == 1.0
+    assert mood.energy == 0.0
+    assert mood.confidence == 0.9
+
+
 async def test_情绪数值不进日志(settings: Settings, bus: BusService) -> None:
     messages: list[str] = []
     sink_id = logger.add(lambda message: messages.append(str(message)), level="DEBUG")
