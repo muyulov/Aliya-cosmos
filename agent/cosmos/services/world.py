@@ -63,20 +63,26 @@ from core.llm import LLMService
 from core.service import ClockService, Service
 
 #: 单条文本上限（07 章 4.1）
-SNAPSHOT_MAX_CHARS = 120
+#: snapshot 实测常在 150 字上下，按 120 截断会丢半句，故放宽到 200；
+#: 假设陈述保持 120：它要进决策输入，越长越容易失真。
+SNAPSHOT_MAX_CHARS = 200
 STATEMENT_MAX_CHARS = 120
 
 #: 截断时优先落在这些句末标点上，避免半句话进提示词
-_SENTENCE_ENDS: tuple[str, ...] = ("。", "！", "？", "；", "!", "?", ";")
+_SENTENCE_ENDS: tuple[str, ...] = ("。", "！", "？", "；", "…", "!", "?", ";")
 
 
 def _clip_text(text: str, limit: int) -> str:
-    """截到 limit 以内，并尽量停在句末；找不到标点才硬切。"""
+    """截到 limit 以内，并尽量停在句末；句界太靠前时按预算硬切。
+
+    只认「靠后的句界」：若第一句很短、后面再没有标点，停在那里会把
+    一段 100 多字的内容砍成几个字，比半句话更糟。
+    """
     if len(text) <= limit:
         return text
     head = text[:limit]
-    cut = max(head.rfind(mark) for mark in _SENTENCE_ENDS)
-    return head[: cut + 1] if cut > 0 else head
+    cut = max(head.rfind(mark) for mark in _SENTENCE_ENDS) + 1
+    return head[:cut] if cut >= max(1, limit // 2) else head
 
 #: 连续失败几次后暂停自动触发
 FAILURE_LIMIT = 3

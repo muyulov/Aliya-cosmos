@@ -416,7 +416,7 @@ async def test_超长摘要按句边界截断(
         inference_id="inf_long",
         generated_at=datetime.now(UTC),
         ttl_seconds=600,
-        snapshot="你在电脑前，状态平稳。" * 12,
+        snapshot="你在电脑前，状态平稳。" * 20,
         hypotheses=[
             Hypothesis(
                 statement="你在线", confidence=0.6, basis="时间正常", basis_signals=["time"]
@@ -439,6 +439,34 @@ async def test_超长摘要按句边界截断(
     assert result.snapshot.endswith("。")
     assert any("摘要超长" in message for message in messages)
     assert not any("你在电脑前" in message for message in messages)
+
+
+async def test_首句过短时按预算硬切(
+    settings: Settings, clock: ClockService, bus: BusService
+) -> None:
+    """只有开头一个句号时不能停在两三个字，否则等于把整段内容丢了。"""
+    settings.agent.cosmos.world.enabled = True
+    service = make_service(settings, clock, bus)
+    long_text = "好。" + "没有标点的长句" * 20
+    raw = WorldInference.model_construct(
+        inference_id="inf_short_sentence",
+        generated_at=datetime.now(UTC),
+        ttl_seconds=600,
+        snapshot=long_text,
+        hypotheses=[
+            Hypothesis(
+                statement="你在线", confidence=0.6, basis="时间正常", basis_signals=["time"]
+            )
+        ],
+        action_windows=[],
+        signals_used=["time"],
+        confidence=0.5,
+    )
+    service.set_port(FakePort(inference=raw))
+    result = await service.refresh(force=True)
+
+    assert result is not None
+    assert result.snapshot == long_text[:SNAPSHOT_MAX_CHARS]
 
 
 async def test_冷启动直接产出结论(

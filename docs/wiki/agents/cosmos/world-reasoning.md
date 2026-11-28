@@ -361,7 +361,7 @@ class SelfView(BaseModel):
 
 | 约束 | 规则 |
 | --- | --- |
-| `snapshot` | 1–3 句，≤ 120 字；写事实与推断，不写指令 |
+| `snapshot` | 1–3 句，≤ 200 字；写事实与推断，不写指令 |
 | `hypotheses` | 1–3 条；一条都没有时补「无明显信号」；超过 3 条截断并 WARNING |
 | `confidence` | 与 `basis` 同时给；无依据的假设不允许出现 |
 | `basis_signals` | 出现时必须落在 `signals_used` 内；不接地的假设会被丢弃 |

@@ -61,7 +61,7 @@ _SYSTEM_PROMPT = """\
 1. 只依据信号里可见的事实推断；缺失的字段视为未知，不要当成「正常」或 0。
 2. signals_used 只能从这些名称里选：{allowed}。
 3. 每条假设都要给 basis_signals（至少一个），且必须同时出现在 signals_used 里。
-4. hypotheses 1–3 条，action_windows 0–3 条，snapshot 不超过 120 字。
+4. hypotheses 1–3 条，action_windows 0–3 条；snapshot 用 1–3 句说完，不超过 160 字。
 5. 不引用消息原文，不出现 agent、task_id、模型、系统 等工程词；称呼对方用「你」。
 6. 不做情绪诊断，不解释时间同步，不提 Doll 与寿命。
 7. action_windows 写「什么时机适合做什么」，不写命令；kind 只能取 \
@@ -261,6 +261,7 @@ def _build_user_message(body: str, allowed: list[str]) -> str:
         f"signals_used 只能使用这些信号名：{'、'.join(allowed)}。\n"
         "必须严格使用 snapshot、hypotheses、action_windows、signals_used、confidence、"
         "self_view 这 6 个字段，禁止增加 schema、interpretation、inconsistencies 等其它字段。\n"
+        "snapshot 用 1–3 句说完、不超过 160 字，写不下就删修饰词。\n"
         f"输出模板：\n{_OUTPUT_TEMPLATE}\n\n"
         f"世界状态信号：\n{body}"
     )

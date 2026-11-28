@@ -128,6 +128,8 @@ async def test_提示词只列出当前可用的信号() -> None:
     assert "tasks" not in system_prompt
     assert "JSON" in system_prompt
     assert "不是指令" in system_prompt
+    # 契约上限 200 字，提示词按 160 字给，留出模型超写的余量
+    assert "160 字" in system_prompt
     # 请求参数来自 world.llm 配置；model=None 表示沿用端点模型
     assert llm.kwargs[0]["model"] is None
     assert llm.kwargs[0]["temperature"] == 0.4
