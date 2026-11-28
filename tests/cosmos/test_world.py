@@ -30,6 +30,7 @@ from agent.cosmos.services import (
     PresenceService,
     WorldBridgeService,
 )
+from agent.cosmos.services.world import SNAPSHOT_MAX_CHARS
 from agent.cosmos.transport import BusService
 from agent.cosmos.world.reasoning import (
     DraftHypothesis,
@@ -403,6 +404,41 @@ async def test_假设过多时截断而不是丢弃(
     assert result is not None
     assert len(result.hypotheses) == 3
     assert len(result.action_windows) == 3
+
+
+async def test_超长摘要按句边界截断(
+    settings: Settings, clock: ClockService, bus: BusService
+) -> None:
+    """硬切会把半句话塞进提示词；有句末标点时停在那里，且日志不带原文。"""
+    settings.agent.cosmos.world.enabled = True
+    service = make_service(settings, clock, bus)
+    raw = WorldInference.model_construct(
+        inference_id="inf_long",
+        generated_at=datetime.now(UTC),
+        ttl_seconds=600,
+        snapshot="你在电脑前，状态平稳。" * 12,
+        hypotheses=[
+            Hypothesis(
+                statement="你在线", confidence=0.6, basis="时间正常", basis_signals=["time"]
+            )
+        ],
+        action_windows=[],
+        signals_used=["time"],
+        confidence=0.6,
+    )
+    service.set_port(FakePort(inference=raw))
+    messages: list[str] = []
+    sink_id = logger.add(lambda message: messages.append(str(message)), level="WARNING")
+    try:
+        result = await service.refresh(force=True)
+    finally:
+        logger.remove(sink_id)
+
+    assert result is not None
+    assert len(result.snapshot) <= SNAPSHOT_MAX_CHARS
+    assert result.snapshot.endswith("。")
+    assert any("摘要超长" in message for message in messages)
+    assert not any("你在电脑前" in message for message in messages)
 
 
 async def test_冷启动直接产出结论(

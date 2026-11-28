@@ -66,6 +66,18 @@ from core.service import ClockService, Service
 SNAPSHOT_MAX_CHARS = 120
 STATEMENT_MAX_CHARS = 120
 
+#: 截断时优先落在这些句末标点上，避免半句话进提示词
+_SENTENCE_ENDS: tuple[str, ...] = ("。", "！", "？", "；", "!", "?", ";")
+
+
+def _clip_text(text: str, limit: int) -> str:
+    """截到 limit 以内，并尽量停在句末；找不到标点才硬切。"""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    cut = max(head.rfind(mark) for mark in _SENTENCE_ENDS)
+    return head[: cut + 1] if cut > 0 else head
+
 #: 连续失败几次后暂停自动触发
 FAILURE_LIMIT = 3
 
@@ -571,16 +583,26 @@ class WorldBridgeService(Service):
             return None
         snapshot = raw.snapshot
         if len(snapshot) > SNAPSHOT_MAX_CHARS:
-            snapshot = snapshot[:SNAPSHOT_MAX_CHARS]
-            self.log.warning("世界推理摘要超长，已截断", 字段="snapshot")
+            snapshot = _clip_text(snapshot, SNAPSHOT_MAX_CHARS)
+            self.log.warning(
+                "世界推理摘要超长，已截断",
+                字段="snapshot",
+                上限=SNAPSHOT_MAX_CHARS,
+                原文长度=len(raw.snapshot),
+            )
 
         signals = set(raw.signals_used)
         kept: list[Hypothesis] = []
         for hypothesis in raw.hypotheses:
             statement = hypothesis.statement
             if len(statement) > STATEMENT_MAX_CHARS:
-                statement = statement[:STATEMENT_MAX_CHARS]
-                self.log.warning("世界推理假设超长，已截断", 字段="hypotheses.statement")
+                statement = _clip_text(statement, STATEMENT_MAX_CHARS)
+                self.log.warning(
+                    "世界推理假设超长，已截断",
+                    字段="hypotheses.statement",
+                    上限=STATEMENT_MAX_CHARS,
+                    原文长度=len(hypothesis.statement),
+                )
             valid = [signal for signal in hypothesis.basis_signals if signal in signals]
             if hypothesis.basis_signals and not valid:
                 self.log.warning("假设缺少有效证据，已丢弃", 字段="hypotheses.basis_signals")
