@@ -638,6 +638,9 @@ class PresenceService(Service):
             return
         loop = asyncio.get_running_loop()
         delay = self._next_delay()
+        if "typing" in fields and self._typing:
+            # 开始输入要立刻让下游知道；结束才等停顿窗口，避免每敲一个字都推一次
+            delay = 0.0
         if self._flush_handle is not None:
             if "typing" in fields:
                 self._flush_handle.cancel()

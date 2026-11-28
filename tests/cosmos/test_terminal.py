@@ -505,8 +505,8 @@ async def test_终端可接收通道状态上报(env: Env) -> None:
 
 async def test_无信号时入站进积压恢复后按序重放(env: Env, bus: BusService) -> None:
     env.terminal.set_comms("none")
-    await env.terminal.ingest(user_message("第一句"))
-    await env.terminal.ingest(user_message("第二句"))
+    _ = await env.terminal.ingest(user_message("第一句"))
+    _ = await env.terminal.ingest(user_message("第二句"))
     assert env.terminal.queue_depth()[0] == 2
     iterator = bus.messages.subscribe("aliya")
     try:
@@ -519,7 +519,8 @@ async def test_无信号时入站进积压恢复后按序重放(env: Env, bus: B
 
 
 async def test_弱信号出站保序(env: Env) -> None:
-    env.terminal._comms_delay_seconds = 0.01  # 测试注入，缩短抖动
+    # 测试注入，缩短抖动
+    env.terminal._comms_delay_seconds = 0.01  # pyright: ignore[reportPrivateUsage]
     env.terminal.set_comms("weak")
     await env.terminal.deliver("第一句", session_id="s1")
     await env.terminal.deliver("第二句", session_id="s1")
@@ -536,7 +537,7 @@ async def test_信号中断给出可见提示(env: Env) -> None:
 
 
 async def test_弱信号消息在断信号后恢复补发(env: Env) -> None:
-    env.terminal._comms_delay_seconds = 0.1
+    env.terminal._comms_delay_seconds = 0.1  # pyright: ignore[reportPrivateUsage]
     env.terminal.set_comms("weak")
     await env.terminal.deliver("断前一句", session_id="s1")
     await asyncio.sleep(0.05)
@@ -550,7 +551,7 @@ async def test_弱信号消息在断信号后恢复补发(env: Env) -> None:
 
 
 async def test_弱信号排队期间链路中断不丢消息(env: Env) -> None:
-    env.terminal._comms_delay_seconds = 0.05
+    env.terminal._comms_delay_seconds = 0.05  # pyright: ignore[reportPrivateUsage]
     env.terminal.set_comms("weak")
     await env.terminal.deliver("链路断前的一句", session_id="s1")
     await asyncio.sleep(0.02)

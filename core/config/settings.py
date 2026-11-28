@@ -614,6 +614,21 @@ class AgentAliyaMemorySettings(_AgentConfigNode):
     private_threads: bool = True
 
 
+class AgentAliyaInboundSettings(_AgentConfigNode):
+    """用户输入的合并与去抖：连发多条只回一次。"""
+
+    #: 关掉时每条消息各起一个回合
+    merge_enabled: bool = True
+    #: 最后一条消息之后等待多久再开始回合
+    merge_window_seconds: float = Field(default=0.8, ge=0)
+    #: 用户仍在输入时最多再等多久；应大于 presence.push.typing_settle_seconds
+    typing_grace_seconds: float = Field(default=8.0, ge=0)
+    #: 等待期间轮询输入状态的间隔
+    typing_poll_seconds: float = Field(default=0.4, gt=0)
+    #: 一次最多合并多少条，防止刷屏时无限攒批
+    merge_max_messages: int = Field(default=10, ge=1)
+
+
 class AgentAliyaInitiativeSettings(_AgentConfigNode):
     enabled: bool = True
     tick_seconds: float = Field(default=60, gt=0)
@@ -679,6 +694,7 @@ class AgentAliyaLifeSettings(_AgentConfigNode):
 class AgentAliyaSettings(_AgentConfigNode):
     persona: AgentAliyaPersonaSettings = AgentAliyaPersonaSettings()
     memory: AgentAliyaMemorySettings = AgentAliyaMemorySettings()
+    inbound: AgentAliyaInboundSettings = AgentAliyaInboundSettings()
     initiative: AgentAliyaInitiativeSettings = AgentAliyaInitiativeSettings()
     reply: AgentAliyaReplySettings = AgentAliyaReplySettings()
     tools: AgentAliyaToolsSettings = AgentAliyaToolsSettings()

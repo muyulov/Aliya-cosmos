@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
@@ -34,6 +35,7 @@ from agent.cosmos.contracts import (
     CosmosEvent,
     DesktopSnapshot,
     DispatchIntent,
+    InboundEnvelope,
     LinkState,
     PresenceSnapshot,
     ReadablePresence,
@@ -247,6 +249,12 @@ class AliyaRuntime:
         self._config: AgentAliyaSettings = config
         self._memory: MemoryStore = memory or MemoryStore(config.memory.dir)
         self._queue: asyncio.Queue[TurnContext] = asyncio.Queue(maxsize=32)
+        #: 入站泵的落点：消费循环要对入站带超时等待，直接超时 await 异步生成器会把它关掉
+        self._inbound_queue: asyncio.Queue[InboundEnvelope] = asyncio.Queue(maxsize=256)
+        #: 合并窗口里读到的跨会话消息：不能混进当前回合，下一轮再处理
+        self._carry: deque[InboundEnvelope] = deque()
+        #: 用户是否正在输入；由 presence.changed 刷新，收到消息后立即清零
+        self._typing: bool = False
         self._worker: asyncio.Task[None] | None = None
         self._ticker: asyncio.Task[None] | None = None
         self._consumers: list[asyncio.Task[None]] = []
@@ -371,6 +379,7 @@ class AliyaRuntime:
         self._ticker = asyncio.create_task(self._run_ticker())
         await self._recover_unanswered()
         self._consumers = [
+            asyncio.create_task(self._pump_inbound()),
             asyncio.create_task(self._consume_inbound()),
             asyncio.create_task(self._consume_events()),
         ]
@@ -473,6 +482,9 @@ class AliyaRuntime:
             else:
                 snapshot = await cast(Callable[[], Awaitable[PresenceSnapshot]], fetch)()
             self._presence = snapshot.readable
+            typing_status = snapshot.availability.get("typing")
+            if typing_status is None or typing_status.available:
+                self._typing = snapshot.fields.typing.is_typing
         except Exception as exc:
             log.debug(
                 "启动拉取状态失败，按无状态继续",
@@ -525,7 +537,11 @@ class AliyaRuntime:
         """等待当前入站与队列中的回合处理完。"""
         await asyncio.sleep(0.02)
         while (
-            self._pending_inbound > 0 or not self._queue.empty() or self._current_turn is not None
+            self._pending_inbound > 0
+            or bool(self._carry)
+            or not self._inbound_queue.empty()
+            or not self._queue.empty()
+            or self._current_turn is not None
         ):
             await asyncio.sleep(0.01)
         await self._queue.join()
@@ -710,74 +726,183 @@ class AliyaRuntime:
 
     # ---------- 消费循环 ----------
 
+    async def _pump_inbound(self) -> None:
+        """把控制面的入站流搬进本地队列。
+
+        消费循环要按「静默窗口」带超时等待；直接对异步生成器做 `wait_for`，
+        超时时会取消生成器内部帧、把流关掉。先落到队列，超时只取消 `Queue.get`。
+        """
+        backoff = 1.0
+        while not self._closed.is_set():
+            try:
+                async for envelope in self._control.inbound():
+                    backoff = 1.0
+                    await self._inbound_queue.put(envelope)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # 控制面长期不可用时别每秒刷一条错误日志，按退避重试。
+                log.exception("入站通道中断，退避后重连", 退避秒=backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 30.0)
+            else:
+                # 入站流正常结束：控制面已关闭，不再重连。
+                return
+
     async def _consume_inbound(self) -> None:
-        async for envelope in self._control.inbound():
+        while True:
+            envelope = self._carry.popleft() if self._carry else await self._inbound_queue.get()
+            self._pending_inbound += 1
             message_id = envelope.message.message_id
             try:
-                if message_id in self._seen:
-                    # 已落盘但上次确认失败：重放时补确认，不重复入队。
-                    await self._ack(message_id)
+                if not await self._accept_inbound(envelope):
                     continue
-                at = envelope.message.at.isoformat() if envelope.message.at else ""
-                if self._config.memory.enabled:
-                    try:
-                        _ = self._memory.record_inbound(
-                            message_id,
-                            envelope.message.text,
-                            session_id=envelope.message.session_id,
-                            at=at,
-                        )
-                    except OSError:
-                        log.exception("入站消息落盘失败，暂不回执", 消息=message_id)
-                        continue
-                self._seen.add(message_id)
-                await self._ack(message_id)
-                log.debug(
-                    "收到用户消息",
-                    消息=message_id,
-                    会话=envelope.message.session_id,
-                    字数=len(envelope.message.text),
-                    历史条数=len(envelope.conversation.turns),
-                )
-                self._last_session_id = envelope.message.session_id
-                self._last_user_at = envelope.message.at or self._now()
-                self._initiative.record_user_reply()
-                self._cancel_pending_proactive()
-                self._task_count = len(envelope.tasks)
-                self._crisis = _is_crisis(envelope.message.text)
-                if envelope.presence is not None:
-                    self._presence = envelope.presence
-                # 只标第一次打断：同一活动里连发消息不该反复说「被叫了一下」
-                interrupted = None
-                if (
-                    self._life_state is not None
-                    and self._life_state.current is not None
-                    and self._life_state.current.interrupted_at is None
-                ):
-                    interrupted = self._life_state.current
-                    interrupted.interrupted_at = self._now()
-                    if self._life_store is not None:
-                        await self._life_store.save(self._life_state)
-                turn = TurnContext.from_envelope(envelope)
-                turn.presence = turn.presence or format_presence(self._presence)
-                turn.tasks = turn.tasks or self._tasks_text()
-                turn.desktop = self._desktop_text()
-                turn.world = self._world_text()
-                if interrupted is not None:
-                    # 被叫一下不等于活动作废：只标记打断，状态机照常推进
-                    turn.user_text = (
-                        f"（你刚才在{self._place_name(interrupted.place)}，被叫了一下；"
-                        f"正在{interrupted.title}。）\n{turn.user_text}"
-                    )
-                self._bind_turn(turn)
-                self._pending_inbound += 1
-                try:
-                    _ = await self._enqueue(turn)
-                finally:
-                    self._pending_inbound -= 1
+                burst = await self._collect_burst(envelope)
+                await self._dispatch_inbound(burst)
             except Exception:
                 # 单条消息处理失败不能让入站消费永久停摆。
                 log.exception("处理入站消息失败，跳过该条", 消息=message_id)
+            finally:
+                self._pending_inbound -= 1
+
+    async def _accept_inbound(self, envelope: InboundEnvelope) -> bool:
+        """记账、回执并刷新状态；重复消息直接确认后丢弃。"""
+        message = envelope.message
+        message_id = message.message_id
+        if message_id in self._seen:
+            # 已落盘但上次确认失败：重放时补确认，不重复入队。
+            await self._ack(message_id)
+            return False
+        if self._config.memory.enabled:
+            at = message.at.isoformat() if message.at else ""
+            try:
+                _ = self._memory.record_inbound(
+                    message_id,
+                    message.text,
+                    session_id=message.session_id,
+                    at=at,
+                )
+            except OSError:
+                log.exception("入站消息落盘失败，暂不回执", 消息=message_id)
+                return False
+        self._seen.add(message_id)
+        await self._ack(message_id)
+        log.debug(
+            "收到用户消息",
+            消息=message_id,
+            会话=message.session_id,
+            字数=len(message.text),
+            历史条数=len(envelope.conversation.turns),
+        )
+        self._last_session_id = message.session_id
+        self._last_user_at = message.at or self._now()
+        self._initiative.record_user_reply()
+        self._cancel_pending_proactive()
+        self._task_count = len(envelope.tasks)
+        # 消息已经发出，说明这一批输入结束；之后新的 typing 事件再刷新。
+        self._typing = False
+        if envelope.presence is not None:
+            self._presence = envelope.presence
+        return True
+
+    async def _collect_burst(self, first: InboundEnvelope) -> list[InboundEnvelope]:
+        """收取静默窗口内的后续消息；用户还在输入时继续等，但有上限。"""
+        config = self._config.inbound
+        if not config.merge_enabled or config.merge_max_messages <= 1:
+            return [first]
+        burst = [first]
+        started = time.monotonic()
+        last_at = started
+        while len(burst) < config.merge_max_messages:
+            now = time.monotonic()
+            if self._typing:
+                remaining = config.typing_grace_seconds - (now - started)
+                if remaining <= 0:
+                    break
+                timeout = min(config.typing_poll_seconds, remaining)
+            else:
+                remaining = config.merge_window_seconds - (now - last_at)
+                if remaining <= 0:
+                    break
+                timeout = remaining
+            try:
+                following = await asyncio.wait_for(self._inbound_queue.get(), timeout)
+            except TimeoutError:
+                continue
+            if following.message.session_id != first.message.session_id:
+                # 不同会话不能合并；先存着，下一轮单独起回合。
+                self._carry.append(following)
+                break
+            if await self._accept_inbound(following):
+                burst.append(following)
+                last_at = time.monotonic()
+        return burst
+
+    async def _dispatch_inbound(self, burst: list[InboundEnvelope]) -> None:
+        """把一批（可能合并过的）用户消息排成一个回合。"""
+        envelope = self._merge_inbound(burst) if len(burst) > 1 else burst[0]
+        if len(burst) > 1:
+            log.info(
+                "合并连发消息",
+                条数=len(burst),
+                会话=envelope.message.session_id,
+                字数=len(envelope.message.text),
+            )
+        self._crisis = _is_crisis(envelope.message.text)
+        # 只标第一次打断：同一活动里连发消息不该反复说「被叫了一下」
+        interrupted = None
+        if (
+            self._life_state is not None
+            and self._life_state.current is not None
+            and self._life_state.current.interrupted_at is None
+        ):
+            interrupted = self._life_state.current
+            interrupted.interrupted_at = self._now()
+            if self._life_store is not None:
+                await self._life_store.save(self._life_state)
+        turn = TurnContext.from_envelope(envelope)
+        turn.presence = turn.presence or format_presence(self._presence)
+        turn.tasks = turn.tasks or self._tasks_text()
+        turn.desktop = self._desktop_text()
+        turn.world = self._world_text()
+        if interrupted is not None:
+            # 被叫一下不等于活动作废：只标记打断，状态机照常推进
+            turn.user_text = (
+                f"（你刚才在{self._place_name(interrupted.place)}，被叫了一下；"
+                f"正在{interrupted.title}。）\n{turn.user_text}"
+            )
+        self._bind_turn(turn)
+        _ = await self._enqueue(turn)
+
+    @staticmethod
+    def _merge_inbound(burst: list[InboundEnvelope]) -> InboundEnvelope:
+        """把连发消息并成一条；历史里剔除这几条，避免提示词出现两遍。"""
+        first, last = burst[0], burst[-1]
+        merged_ids = {item.message.message_id for item in burst}
+        # 只做拼接，不动每条消息的原文：空行、缩进、代码块都按用户写的样子保留。
+        text = "\n".join(item.message.text for item in burst)
+        conversation = last.conversation.model_copy(
+            update={
+                "turns": [
+                    turn for turn in last.conversation.turns if turn.message_id not in merged_ids
+                ]
+            }
+        )
+        return InboundEnvelope(
+            message=last.message.model_copy(update={"text": text}),
+            conversation=conversation,
+            presence=last.presence or first.presence,
+            tasks=last.tasks or first.tasks,
+        )
+
+    @staticmethod
+    def _typing_of(payload: Mapping[str, object]) -> bool | None:
+        """从 presence.changed 载荷取输入状态；结构不符或字段关闭时返回 None。"""
+        snapshot = _mapping(payload.get("snapshot"))
+        fields = _mapping(snapshot.get("fields"))
+        typing = _mapping(fields.get("typing"))
+        value = typing.get("is_typing")
+        return value if isinstance(value, bool) else None
 
     async def _consume_events(self) -> None:
         try:
@@ -853,6 +978,9 @@ class AliyaRuntime:
         if event.topic == "agent.result":
             remember_result(event.payload, self._reported_by_dispatch)
         elif event.topic == "presence.changed":
+            typing = self._typing_of(event.payload)
+            if typing is not None:
+                self._typing = typing
             try:
                 self._presence = ReadablePresence.model_validate(event.payload["readable"])
             except (KeyError, ValueError):

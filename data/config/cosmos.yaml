@@ -116,6 +116,15 @@ agent:
       anchors: [风信子, 拉姆石, 高马尾, 兔子狗, 海獭号]
       open_topics_limit: 5
       private_threads: true
+    # 用户输入的合并与去抖：连发多条只回一次；用户还在输入时继续等。
+    # typing 来自 cosmos 的 typing 上报，typing_grace_seconds 应大于
+    # presence.push.typing_settle_seconds，否则输入状态还没推过来就超时了。
+    inbound:
+      merge_enabled: true
+      merge_window_seconds: 0.8 # 最后一条消息之后等待多久再开始回合
+      typing_grace_seconds: 8 # 用户仍在输入时最多再等多久
+      typing_poll_seconds: 0.4 # 等待期间轮询输入状态的间隔
+      merge_max_messages: 10 # 一次最多合并多少条
     initiative:
       enabled: true
       tick_seconds: 60

@@ -170,8 +170,10 @@ async def run(control) -> None:
     caps = await control.handshake()  # 版本与能力协商
 
     async def consume_messages() -> None:
-        async for envelope in control.inbound():
-            await handle_turn(control, envelope)
+        # 先落到本地队列：合并窗口要带超时等待，不能直接对异步生成器超时
+        async for envelope in pump(control.inbound()):
+            burst = await collect_burst(envelope)  # 静默窗口 + typing 感知
+            await handle_turn(control, merge(burst))
 
     async def consume_events() -> None:
         async for event in control.subscribe(
@@ -194,6 +196,11 @@ async def run(control) -> None:
 ```
 
 用户消息走信封（`inbound()`），状态与任务变化走事件（`subscribe()`）。两条流并行，互不阻塞。
+
+用户消息先经入站泵落到本地队列，再由 `_collect_burst` 按会话合并：最后一条之后静默
+`inbound.merge_window_seconds`（默认 0.8s）才起回合；期间收到 `presence.changed` 的
+`typing.is_typing=true` 就继续等，最长 `inbound.typing_grace_seconds`（默认 8s）。
+合并只发生在 Aliya 侧——cosmos 仍逐条入站、逐条记录 `unanswered_count`，不同会话不会混进同一回合。
 
 回合执行另有两条独立链路：`_run_worker` 串行处理用户与事件回合，`_run_life_worker` 只处理活动回合；
 ticker 每 `min(initiative.tick_seconds, life.tick_seconds)` 推一次生活状态机，再判断要不要主动开口。
@@ -356,6 +363,12 @@ agent:
       max_turns: 200
       summary_chars: 600
       anchors: [风信子, 拉姆石, 高马尾, 兔子狗] # 关系暗号，摘要时必须保留
+    inbound:
+      merge_enabled: true
+      merge_window_seconds: 0.8 # 最后一条消息之后等多久再起回合
+      typing_grace_seconds: 8 # 用户仍在输入时最多再等多久
+      typing_poll_seconds: 0.4 # 等待期间轮询输入状态的间隔
+      merge_max_messages: 10 # 一次最多合并几条，防止刷屏时无限攒批
     initiative:
       enabled: true
       tick_seconds: 60

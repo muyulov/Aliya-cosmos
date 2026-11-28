@@ -270,7 +270,7 @@ cosmos 只负责第一行。第二、三行是 Aliya 的事，通道不得代写
 | 字段 | 推送条件 | 最小间隔 |
 | --- | --- | --- |
 | `online.state` | 值变化（`online ↔ away ↔ offline`），`unknown` 之间的切换不推 | 30s |
-| `typing.is_typing` | 变化才推；开始输入 → 停顿 > 3s 视为结束，避免每个按键都推 | 3s |
+| `typing.is_typing` | 变化才推；开始输入立即推（下游据此决定要不要等），停顿 > 3s 视为结束，避免每个按键都推 | 开始 0s / 结束 3s |
 | `activity.silence_seconds` | 不单独推，只随 `state` 变化带出 | —— |
 | `task_context.awaiting_result` | 变化即推 | 1s |
 | `mood` | `valence` 或 `energy` 变化超过 `mood_delta_threshold`（默认 0.25）且 `confidence ≥ 0.5` | 5 分钟 |

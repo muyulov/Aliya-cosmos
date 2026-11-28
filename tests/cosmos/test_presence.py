@@ -233,6 +233,33 @@ async def test_typing_抖动合并为一次(settings: Settings, bus: BusService)
         await presence.stop()
 
 
+async def test_开始输入立刻推送(settings: Settings, bus: BusService) -> None:
+    """typing=true 立即推，下游才能靠它决定要不要等；typing=false 仍走停顿窗口。"""
+    settings.agent.cosmos.presence.push.typing_settle_seconds = 5.0
+    presence = make_presence(settings, FakeClock(), bus)
+    await presence.start()
+    events: list[CosmosEvent] = []
+
+    async def consume() -> None:
+        async for event in bus.events.subscribe(["presence.changed"]):
+            events.append(event)
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0)
+    try:
+        _ = await presence.apply(PresenceInput(is_typing=True))
+        await asyncio.sleep(0.05)
+        assert len(events) == 1
+        snapshot = cast("dict[str, object]", events[0].payload["snapshot"])
+        fields = cast("dict[str, object]", snapshot["fields"])
+        typing_info = cast("dict[str, object]", fields["typing"])
+        assert typing_info["is_typing"] is True
+    finally:
+        _ = task.cancel()
+        _ = await asyncio.gather(task, return_exceptions=True)
+        await presence.stop()
+
+
 async def test_隐藏字段不再推送(settings: Settings, bus: BusService) -> None:
     settings.agent.cosmos.presence.push.typing_settle_seconds = 0.01
     presence = make_presence(settings, FakeClock(), bus)

@@ -7,7 +7,7 @@
 # pyright: reportPrivateUsage=false, reportUnusedParameter=false, reportUnusedCallResult=false
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast, override
@@ -55,6 +55,7 @@ from agent.cosmos.contracts import (
     WorldInference,
 )
 from core.config.settings import (
+    AgentAliyaInboundSettings,
     AgentAliyaInitiativeSettings,
     AgentAliyaMemorySettings,
     AgentAliyaPersonaSettings,
@@ -293,6 +294,7 @@ def make_envelope(
     message_id: str,
     text: str = "在吗",
     presence: ReadablePresence | None = None,
+    session_id: str = "s1",
 ) -> InboundEnvelope:
     return InboundEnvelope(
         message=TerminalMessage(
@@ -300,17 +302,60 @@ def make_envelope(
             direction="user_to_aliya",
             kind="chat",
             text=text,
-            session_id="s1",
+            session_id=session_id,
         ),
-        conversation=ConversationContext(session_id="s1"),
+        conversation=ConversationContext(session_id=session_id),
         presence=presence,
     )
 
 
-def make_config(tmp_path: Path, *, timeout: float = 120) -> AgentAliyaSettings:
+def make_config(
+    tmp_path: Path,
+    *,
+    timeout: float = 120,
+    inbound: AgentAliyaInboundSettings | None = None,
+) -> AgentAliyaSettings:
+    #: 测试默认把静默窗口压到最短，避免每个用例都真等 0.8 秒
     return AgentAliyaSettings(
         memory=AgentAliyaMemorySettings(dir=str(tmp_path)),
+        inbound=inbound
+        or AgentAliyaInboundSettings(
+            merge_window_seconds=0.05,
+            typing_poll_seconds=0.01,
+            typing_grace_seconds=0.3,
+        ),
         reply=AgentAliyaReplySettings(turn_timeout_seconds=timeout),
+    )
+
+
+async def wait_until(predicate: Callable[[], bool], *, timeout: float = 2.0) -> None:
+    """轮询等待条件成立；比固定 sleep 稳，慢机上也不会把「还没处理」当成「不回复」。"""
+    for _ in range(int(timeout / 0.01)):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("等待条件超时")
+
+
+def presence_event(sequence: int, *, typing: bool) -> CosmosEvent:
+    """构造一条带输入状态的 presence.changed 事件。"""
+    readable = ReadablePresence(summary="你在线，正在输入", tone="engaged")
+    now = datetime.now(UTC)
+    return CosmosEvent(
+        event_id=f"p{sequence}",
+        topic="presence.changed",
+        sequence=sequence,
+        at=now,
+        payload={
+            "revision": sequence,
+            "changed": ["typing"],
+            "readable": readable.model_dump(mode="json"),
+            "snapshot": {
+                "captured_at": now.isoformat(),
+                "readable": readable.model_dump(mode="json"),
+                "fields": {"typing": {"is_typing": typing}},
+            },
+        },
     )
 
 
@@ -355,6 +400,82 @@ async def test_inbound_turn_is_serial(tmp_path: Path) -> None:
         assert [turn.role for turn in turns] == ["user", "aliya"]
         assert turns[0].message_id == "m1"
         assert turns[1].message_id == "m1:reply"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_连发消息合并成一个回合(tmp_path: Path) -> None:
+    """短时间内连发多条：只起一个回合，提示词里合并成一段。"""
+    control = FakeControl()
+    llm = FakeLLM()
+    runtime = AliyaRuntime(control=control, llm=llm, config=make_config(tmp_path))
+    await runtime.start()
+    try:
+        control.inbound_queue.put_nowait(make_envelope("m1", "第一句"))
+        control.inbound_queue.put_nowait(make_envelope("m2", "第二句"))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+        assert control.delivered == ["在。"]
+        assert "第一句\n第二句" in llm.prompt_text
+        turns = MemoryStore(tmp_path).recent_turns()
+        # 两条用户消息各自落盘，回复只挂在最后一条上
+        assert [turn.role for turn in turns] == ["user", "user", "aliya"]
+        assert [turn.message_id for turn in turns][:2] == ["m1", "m2"]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_不同会话的消息不合并(tmp_path: Path) -> None:
+    """合并只发生在同一会话内，避免把两个会话的原文混进同一个提示词。"""
+    control = FakeControl()
+    llm = FakeLLM()
+    runtime = AliyaRuntime(control=control, llm=llm, config=make_config(tmp_path))
+    await runtime.start()
+    try:
+        control.inbound_queue.put_nowait(make_envelope("m1", "甲会话"))
+        control.inbound_queue.put_nowait(make_envelope("m2", "乙会话", session_id="s2"))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+        assert control.delivered == ["在。", "在。"]
+        assert "甲会话" not in llm.text_of("user")[-1]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_用户仍在输入时延后回复(tmp_path: Path) -> None:
+    """静默窗口过后用户还在输入就继续等，输入结束才合并回复。"""
+    control = FakeControl()
+    llm = FakeLLM()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=llm,
+        config=make_config(
+            tmp_path,
+            inbound=AgentAliyaInboundSettings(
+                merge_window_seconds=0.2,
+                typing_poll_seconds=0.01,
+                typing_grace_seconds=0.6,
+            ),
+        ),
+    )
+    await runtime.start()
+    try:
+        control.inbound_queue.put_nowait(make_envelope("m1", "第一句"))
+        # 等 m1 被接收后再上报输入中，避免两条队列的调度顺序把状态覆盖掉
+        await wait_until(lambda: control.acked == ["m1"])
+        control.event_queue.put_nowait(presence_event(1, typing=True))
+        await wait_until(lambda: runtime._typing)
+        # 已超过静默窗口，但用户还在输入：不应回复
+        await asyncio.sleep(0.2)
+        assert control.delivered == []
+
+        control.inbound_queue.put_nowait(make_envelope("m2", "第二句"))
+        await wait_until(lambda: "m2" in control.acked)
+        control.event_queue.put_nowait(presence_event(2, typing=False))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+        assert control.delivered == ["在。"]
+        assert "第一句\n第二句" in llm.prompt_text
     finally:
         await runtime.stop()
 
@@ -1080,6 +1201,7 @@ async def test_memory_compresses_when_turns_exceed_limit(tmp_path: Path) -> None
                 max_turns=2,
                 summary_chars=100,
             ),
+            inbound=AgentAliyaInboundSettings(merge_window_seconds=0.02),
         ),
     )
     await runtime.start()
