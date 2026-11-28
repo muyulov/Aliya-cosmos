@@ -16,6 +16,7 @@ import pytest
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 
 from agent.aliya.memory.store import MemoryStore
+from agent.aliya.ports import ControlPort
 from agent.aliya.runtime import (
     AliyaRuntime,
     _moment_text,
@@ -1405,8 +1406,8 @@ NOW = datetime(2026, 11, 28, 14, 0, tzinfo=UTC)
 
 def runtime_with_world(view: WorldInference) -> AliyaRuntime:
     runtime = AliyaRuntime(
-        control=cast("object", None),
-        llm=cast("object", None),
+        control=cast("ControlPort", cast("object", None)),
+        llm=cast("LLMService", cast("object", None)),
         config=AgentAliyaSettings(),
     )
     runtime._world = view
