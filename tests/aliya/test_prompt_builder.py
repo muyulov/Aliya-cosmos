@@ -77,6 +77,36 @@ def test_当前时间排在上下文最前() -> None:
     assert context.startswith("[当前上下文]\n现在：2026-11-26 14:26（星期四）")
 
 
+def test_久别后上下文带出时间间隔() -> None:
+    builder = PromptBuilder(persona="人格", charter="准则", tools=[])
+    turn = TurnContext(
+        user_text="在吗",
+        now=datetime(2026, 11, 26, 14, 26, tzinfo=UTC),
+        last_reply_at=datetime(2026, 11, 26, 11, 14, tzinfo=UTC),
+    )
+    context = text_at(builder.build(turn=turn), 1)
+    assert "距上次说话：3.2 小时" in context
+    assert "不要直接提" in context
+
+
+def test_第一次说话不写时间间隔() -> None:
+    builder = PromptBuilder(persona="人格", charter="准则", tools=[])
+    turn = TurnContext(user_text="在吗", now=datetime(2026, 11, 26, 14, 26, tzinfo=UTC))
+    context = text_at(builder.build(turn=turn), 1)
+    assert "距上次说话" not in context
+
+
+def test_时钟来源不可比时不写时间间隔() -> None:
+    builder = PromptBuilder(persona="人格", charter="准则", tools=[])
+    turn = TurnContext(
+        user_text="在吗",
+        now=datetime(2026, 11, 26, 14, 26, tzinfo=UTC),
+        last_reply_at=datetime(2026, 11, 26, 11, 14),
+    )
+    context = text_at(builder.build(turn=turn), 1)
+    assert "距上次说话" not in context
+
+
 def test_工具索引进上下文不进系统() -> None:
     builder = PromptBuilder(persona="人格", charter="准则", tools=[get_weather])
     messages = builder.build(turn=TurnContext(user_text="在吗"))

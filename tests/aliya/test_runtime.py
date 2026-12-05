@@ -662,6 +662,25 @@ async def test_用户回合的对方状态标明主体并保留时机建议(tmp_
 
 
 @pytest.mark.asyncio
+async def test_第二次说话带上距上次说话的间隔(tmp_path: Path) -> None:
+    """隔了多久要由运行时给，不能让模型自己猜；第一次没有参照就不写。"""
+    control = FakeControl()
+    llm = FakeLLM()
+    runtime = AliyaRuntime(control=control, llm=llm, config=make_config(tmp_path))
+    await runtime.start()
+    try:
+        control.inbound_queue.put_nowait(make_envelope("m1", "第一句"))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+        assert "距上次说话" not in llm.prompt_text
+
+        control.inbound_queue.put_nowait(make_envelope("m2", "第二句"))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+        assert "距上次说话：刚刚" in llm.prompt_text
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
 async def test_turn_timeout_falls_back(tmp_path: Path) -> None:
     control = FakeControl()
     runtime = AliyaRuntime(

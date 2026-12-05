@@ -24,6 +24,26 @@ def format_moment(value: datetime) -> str:
     return f"{value:%Y-%m-%d %H:%M}（星期{_WEEKDAYS[value.weekday()]}）"
 
 
+def format_gap(now: datetime | None, last_reply_at: datetime | None) -> str | None:
+    """距上次开口多久；只作为语气参考，不要求她说出来。
+
+    时钟来源可能不同（控制面同步时间与消息自带时间），无法比较时返回 None。
+    """
+    if now is None or last_reply_at is None:
+        return None
+    try:
+        seconds = max(0.0, (now - last_reply_at).total_seconds())
+    except TypeError:
+        return None
+    if seconds < 60:
+        return "刚刚"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} 分钟"
+    if seconds < 86400:
+        return f"{seconds / 3600:.1f} 小时".replace(".0", "")
+    return f"{seconds / 86400:.1f} 天".replace(".0", "")
+
+
 def format_presence(presence: ReadablePresence | None) -> str | None:
     """把可解读状态写成提示词里的一段。
 
@@ -49,6 +69,8 @@ class TurnContext:
     history: list[ChatCompletionMessageParam] = field(default_factory=list)
     #: 本回合的当前时间；由 runtime 按控制面时区填入，避免模型凭感觉猜时段。
     now: datetime | None = None
+    #: 上一次真正发出消息的时刻；用于让「隔了多久」影响语气，而不是让模型自己猜。
+    last_reply_at: datetime | None = None
     presence: str | None = None
     tasks: str | None = None
     desktop: str | None = None
@@ -137,6 +159,9 @@ class TurnContext:
         时间放最前面：模型不查 `current_time` 时也不会把下午当成清晨。
         """
         parts = [f"现在：{format_moment(self.now)}"] if self.now is not None else []
+        gap = format_gap(self.now, self.last_reply_at)
+        if gap is not None:
+            parts.append(f"距上次说话：{gap}（只用来判断语气，不要直接提）")
         parts.extend(
             part.strip()
             for part in (self.memory, self.presence, self.tasks, self.desktop, self.world)

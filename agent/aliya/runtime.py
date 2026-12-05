@@ -274,6 +274,8 @@ class AliyaRuntime:
         self._defer_until: datetime | None = None
         self._link: LinkState = "up"
         self._last_user_at: datetime | None = None
+        #: 上一次真正发出消息的时刻；用户回合据此判断「隔了多久」。
+        self._last_reply_at: datetime | None = None
         self._last_session_id: str = ""
         self._task_count: int = 0
         self._crisis: bool = False
@@ -505,6 +507,7 @@ class AliyaRuntime:
                 user_text=stored.text,
                 session_id=stored.session_id,
                 message_id=stored.message_id,
+                last_reply_at=self._last_reply_at,
                 presence=format_presence(self._presence),
                 tasks=self._tasks_text(),
                 desktop=self._desktop_text(),
@@ -865,6 +868,7 @@ class AliyaRuntime:
             if self._life_store is not None:
                 await self._life_store.save(self._life_state)
         turn = TurnContext.from_envelope(envelope)
+        turn.last_reply_at = self._last_reply_at
         if len(burst) > 1:
             # 合并回合只写一条 `:reply`；同批次的消息 id 交给回合收尾统一登记。
             turn.source_message_ids = tuple(
@@ -1726,6 +1730,7 @@ class AliyaRuntime:
         if accepted:
             # 用实际投递时刻当世界行动回写的时间基准；回合结束时间可能晚很多
             turn.sent_at = self._now()
+            self._last_reply_at = turn.sent_at
         if accepted and turn.proactive and not turn.sent:
             self._initiative.record_proactive(self._now())
         return accepted
@@ -1773,6 +1778,7 @@ class AliyaRuntime:
         if not prepared:
             return
         await self._control.deliver(prepared, session_id=session_id)
+        self._last_reply_at = self._now()
 
     async def _send_system(self, turn: TurnContext, text: str) -> bool:
         """以 system 消息投递失败提示。
