@@ -5,19 +5,24 @@
 #   $$            字面 $，例如 $${RAW} 会展开成 ${RAW}
 #   默认只展开一趟：变量值里再写 ${...} 不会继续展开，避免链式取值的隐式依赖；
 #   确需链式时由 load_settings(expand_rounds=2) 开启（见 README「占位符」）。
+#
+# 其他约定：
+#   - 相对路径按当前工作目录解析；目录不存在时由对应服务按需创建。
+#   - 数值边界由 core/config/settings.py 的 pydantic 校验：越界在加载期报错，不会静默截断；
+#     agent 节点下的未知键只 WARNING 并忽略，不影响其余配置。
 
 app:
-  app_name: Aliya-cosmos # 应用名，启动 / 关闭日志与健康检查都用它
-  env: dev # 运行环境：dev / test / prod
-  debug: true # 调试开关
+  app_name: Aliya-cosmos # 应用名；启动 / 关闭日志与健康检查都用它
+  env: dev # 运行环境：dev / test / prod；目前只写进启动日志，不改变运行行为
+  debug: true # 调试开关；当前不参与运行期逻辑，生产环境建议置 false
 
 log:
-  level: DEBUG # TRACE / DEBUG / INFO / SUCCESS / WARNING / ERROR / CRITICAL，大小写不敏感
+  level: DEBUG # 日志级别：TRACE / DEBUG / INFO / SUCCESS / WARNING / ERROR / CRITICAL，大小写不敏感
   json: false # true 则输出 JSON 行，便于采集端直接解析
-  layout: line # line（默认，字段内联成一行，便于 grep 与按行采集）/ tree（字段缩进成树）
+  layout: line # 行布局：line（默认，字段内联成一行，便于 grep 与按行采集）/ tree（字段缩进成树）
   color: auto # 控制台着色：auto（仅终端）/ always / never；日志文件永远不带颜色
   source: true # 是否在每条日志里带上调用点「文件名:行号」；压体积或对接固定格式时关掉
-  dir: logs # 日志目录，相对当前工作目录
+  dir: logs # 日志目录，相对当前工作目录；不存在时启动期自动创建
   # 文件名支持 loguru 时间模板，装配时求值 → 每次启动写一组独立文件。
   # 保留 {…} 占位符不只是命名方便：loguru 的 retention 靠它识别同族文件，
   # 写成固定名（app.log）时旧文件永远清不掉。
@@ -25,72 +30,73 @@ log:
   # 错误日志一起匹配进来（详见 core/logger/sinks.py::_session_path）。
   file_name: "cosmos-main-{time:%Y%m%d-%H%M%S}.log"
   error_file_name: "cosmos-error-{time:%Y%m%d-%H%M%S}.log"
-  rotation: "00:00" # 轮转阈值（默认按天）；不加引号会被 YAML 当成整数 0
-  retention: 7 days # 保留时长，超期文件自动清理
-  compression: zip # 轮转出的旧文件压缩格式
+  rotation: "00:00" # 轮转阈值：每天 00:00；也可写 "10 MB" / "1 week" 等 loguru 格式。不加引号会被 YAML 当成整数 0
+  retention: 7 days # 旧日志保留时长（loguru 格式，如 "7 days" / "1 month"），超期自动清理
+  compression: zip # 轮转出的旧文件压缩格式：zip / gz / bz2 / xz / tar 等（loguru 支持的值）
 
 service:
-  start_timeout: 30 # 单个服务 start() 的超时秒数，必须为正数；null 表示不限制
-  stop_timeout: 30 # 单个服务 stop() 的超时秒数，必须为正数；同上
+  start_timeout: 30 # 单个服务 start() 的超时秒数，必须为正数；null 表示不限制；超时会使本次启动失败并回滚
+  stop_timeout: 30 # 单个服务 stop() 的超时秒数，必须为正数；null 表示不限制
 
 clock:
-  tz: Asia/Shanghai # 时钟服务的时区，如 Asia/Shanghai；非法时区在启动期报错
+  tz: Asia/Shanghai # 时钟服务的 IANA 时区名（如 Asia/Shanghai、UTC）；非法时区在启动期报错
 
 # 文本向量化端点。与 llm 分开配：DeepSeek 没有 embedding 端点，两家通常不是同一个服务。
 # 没配 api_key 时只警告、健康检查 unhealthy，进程照常启动（不 fail fast）。
 embedding:
-  base_url: http://127.0.0.1:9080/v1 # OpenAI 兼容端点
-  # 本地 llama.cpp 不校验鉴权，但服务层要求 api_key 非空才建内核； api_key=local
-  api_key: ${EMBEDDING_API_KEY:local} # 非空占位，本地端点直接接受
-  model: Qwen3-Embedding-4B-Q4_K_M # 向量化模型
+  base_url: http://127.0.0.1:9080/v1 # OpenAI 兼容端点地址（写到 /v1 为止）
+  # 本地 llama.cpp 不校验鉴权，但服务层要求 api_key 非空才建内核，故用 local 占位。
+  api_key: ${EMBEDDING_API_KEY:local} # 非空占位；本地端点直接接受，接云服务时在 .env 里换成真实密钥
+  model: Qwen3-Embedding-4B-Q4_K_M # 向量化模型名
   timeout: 60 # 单次请求超时（秒），必须为正数
-  retries: 2 # SDK 重试次数，0 关闭
-  batch_size: 10 # 单次请求最多几条文本。阿里 v3 上限 10（v1/v2 为 25，OpenAI 为 2048），超了会 400
-  dimensions: null # null = 用模型原始维度（v3 默认 1024）；设值则请求截断，做不到的模型会报错
+  retries: 2 # SDK 重试次数，>=0；0 关闭
+  batch_size: 10 # 单次请求最多几条文本（>=1）。阿里 v3 上限 10（v1/v2 为 25，OpenAI 为 2048），超了会 400
+  dimensions: null # null = 用模型原始维度（v3 默认 1024）；设为正整数则请求截断，端点做不到会报错
 
 # chat 与 vision 是两个端点，字段相同：可以指向同一个服务，也可以分开接不同供应商。
+# 走哪个端点由调用时显式传 endpoint="vision" 决定（不按 model 名自动路由）。
 # 两个端点都没配 api_key 时，服务只警告、健康检查 unhealthy，进程照常启动（不 fail fast）。
 llm:
   chat:
-    base_url: http://127.0.0.1:7863/v1 # 端点地址；OpenAI 兼容端点（vLLM / Ollama / Moonshot）改这里即可
+    base_url: http://127.0.0.1:7863/v1 # OpenAI 兼容端点；换成 vLLM / Ollama / Moonshot 等只需改这里
     api_key: ${DEEPSEEK_API_KEY:} # 冒号后为空：.env 里没配时取空串，该端点不可用
-    model: global:deepseek-v4.1-flash # 该端点的模型
+    model: global:deepseek-v4.1-flash # 该端点的模型名
     timeout: 60 # 单次请求超时（秒），必须为正数
-    retries: 2 # SDK 重试次数，0 关闭；流式一旦开始消费就不再重试
-    structured_mode: json_object # 兼容端点不支持时改 json_object（该模式要求提示词里出现 json 字样）
-    temperature: null # null = 不传该参数，用服务端默认；传值则覆盖
-    max_tokens: null # 同上。结构化输出建议给值，避免输出被截断
+    retries: 2 # SDK 重试次数，>=0；0 关闭；流式响应一旦开始消费就不再重试
+    structured_mode: json_object # 结构化输出模式：json_schema（默认，发送完整 schema 强约束）/ json_object（端点不支持 json_schema 时用，要求提示词里出现 json 字样）
+    temperature: null # null = 不传该参数，用服务端默认；传浮点值则覆盖（常见范围 0~2）
+    max_tokens: null # null = 不传该参数，用服务端默认；结构化输出建议给正整数，避免 JSON 被截断
   vision:
     # 多模态走这个端点：调用时显式传 endpoint="vision" 才切过来（不按 model 名自动切换）。
     # 本端点没配 api_key 时只是它自己不可用，不指定 endpoint 的调用仍走 chat。
-    base_url: http://127.0.0.1:7863/v1
-    api_key: ${DEEPSEEK_API_KEY:}
-    model: global:deepseek-v4.1-flash
-    timeout: 60
-    retries: 2
-    structured_mode: json_object
-    temperature: null
-    max_tokens: null
+    base_url: http://127.0.0.1:7863/v1 # 与 chat 相同，可单独改
+    api_key: ${DEEPSEEK_API_KEY:} # 留空则该端点不可用，不影响 chat
+    model: global:deepseek-v4.1-flash # 该端点的多模态模型名
+    timeout: 60 # 单次请求超时（秒），必须为正数
+    retries: 2 # SDK 重试次数，>=0；0 关闭
+    structured_mode: json_object # 含义同 chat.structured_mode
+    temperature: null # null = 用服务端默认
+    max_tokens: null # null = 用服务端默认
 # 判断层：jev（云端）与 laya（本地 laya-serve）是两个端点，同一套 /systemone 协议。
 # base_url 只写到 /v1 为止，路径 /systemone 由代码补上，多写一段会 404。
 # 两个端点默认都关着：进程照常启动（不 fail fast），调用时才报未启用。
 decision:
   jev:
-    enabled: false
-    base_url: https://api.typesafe.ai/v1 # 官方云端端点
+    enabled: false # true 才创建客户端；默认关闭时调用才报未启用
+    base_url: https://api.typesafe.ai/v1 # 官方云端端点（写到 /v1 为止）
     api_key: ${TYPESAFE_API_KEY:} # 冒号后为空：.env 里没配时不发 Authorization 头
-    model: jev-latest # 该端点必填，Jev 不接受空 model
+    model: jev-latest # 必填；Jev 不接受空 model（空值会 422）
     timeout: 60 # 单次请求超时（秒），必须为正数
-    retries: 2 # 429/502/503/504/529 的退避重试次数，0 关闭
-    max_connections: null # 连接池上限；null = httpx2 默认（并发 predict_many 时压住连接数）
+    retries: 2 # 429/502/503/504/529 的退避重试次数，>=0；0 关闭
+    max_connections: null # 连接池上限（正整数）；null = httpx2 默认（并发 predict_many 时压住连接数）
   laya:
-    enabled: false
-    base_url: http://127.0.0.1:8000/v1 # 本地 laya-serve，默认监听 0.0.0.0:8000
-    api_key: ${LAYA_API_KEY:} # laya-serve 未设 LAYA_API_KEY 时留空即可
-    model: "" # 空 = 不带 model 字段，交给 Laya 的 Router 按语种自动选 checkpoint
-    timeout: 60
-    retries: 2
-    max_connections: null # 连接池上限；null = httpx2 默认（并发 predict_many 时压住连接数）
+    enabled: false # true 才创建客户端；默认关闭时调用才报未启用
+    base_url: http://127.0.0.1:8000/v1 # 本地 laya-serve，默认监听 0.0.0.0:8000（写到 /v1 为止）
+    api_key: ${LAYA_API_KEY:} # laya-serve 未设 LAYA_API_KEY 时留空即可（留空则不发 Authorization 头）
+    model: "" # 空 = 请求体不带 model 字段，交给 Laya Router 按语种自动选 checkpoint；Jev 不接受空值
+    timeout: 60 # 单次请求超时（秒），必须为正数
+    retries: 2 # 429/502/503/504/529 的退避重试次数，>=0；0 关闭
+    max_connections: null # 连接池上限（正整数）；null = httpx2 默认（并发 predict_many 时压住连接数）
 
 # ============================================================================
 # cosmos 主 agent（规范见 docs/wiki/agents/cosmos/overview.md）
@@ -100,100 +106,100 @@ decision:
 agent:
   # 控制面：cosmos 的 UDS 服务端与 Aliya 客户端读同一份。
   control:
-    socket_path: data/state/aliya.sock
-    token_env: ALIYA_CONTROL_TOKEN
-    max_clients: 1
-    request_timeout: 15
-    outbox_limit: 200
-    max_line_bytes: 1048576
+    socket_path: data/state/aliya.sock # UDS 路径，相对当前工作目录
+    token_env: ALIYA_CONTROL_TOKEN # 存放控制面令牌的环境变量名；令牌缺失时服务端拒绝启动
+    max_clients: 1 # 当前实现按单客户端设计；>1 时入站消息会广播给所有会话
+    request_timeout: 15 # 单次请求超时（秒），必须为正数
+    outbox_limit: 200 # 单客户端出站队列上限（>=1），满了丢最旧并告警
+    max_line_bytes: 1048576 # 单行报文最大字节数（>=1024），防止无换行的大包撑爆内存
   # Aliya 自己的意愿、记忆与回复策略；通道侧的节流仍由 cosmos.terminal 执行。
   aliya:
     persona:
-      source: data/prompt/Aliya.md
-      charter: data/prompt/Aliya.charter.md
+      source: data/prompt/Aliya.md # 人格正文唯一来源
+      charter: data/prompt/Aliya.charter.md # 准则；只取 visible 区进提示词
     memory:
-      dir: data/Aliya
-      anchors: [风信子, 拉姆石, 高马尾, 兔子狗, 海獭号]
-      open_topics_limit: 5
-      private_threads: true
+      dir: data/Aliya # 记忆落盘目录，不与 cosmos 的 data/state 混用
+      anchors: [风信子, 拉姆石, 高马尾, 兔子狗, 海獭号] # 稳定记忆锚点，随上下文注入
+      open_topics_limit: 5 # 未收尾话题最多保留几条（>=1）
+      private_threads: true # 是否维护不对外说出的私密线索
     # 用户输入的合并与去抖：连发多条只回一次；用户还在输入时继续等。
     # typing 来自 cosmos 的 typing 上报，typing_grace_seconds 应大于
     # presence.push.typing_settle_seconds，否则输入状态还没推过来就超时了。
     inbound:
-      merge_enabled: true
-      merge_window_seconds: 0.8 # 最后一条消息之后等待多久再开始回合
-      typing_grace_seconds: 8 # 最后一条之后仍在输入时最多再等多久
-      typing_poll_seconds: 0.4 # 等待期间轮询输入状态的间隔
-      merge_max_messages: 10 # 一次最多合并多少条
+      merge_enabled: true # false 时每条消息各起一个回合
+      merge_window_seconds: 0.8 # 最后一条消息之后等待多久再开始回合（秒）
+      typing_grace_seconds: 8 # 最后一条之后仍在输入时最多再等多久（秒）
+      typing_poll_seconds: 0.4 # 等待期间轮询输入状态的间隔（秒），必须为正数
+      merge_max_messages: 10 # 一次最多合并多少条（>=1），防止刷屏时无限攒批
     initiative:
-      enabled: true
-      tick_seconds: 60
-      min_gap_seconds: 3600
-      daily_soft_limit: 4
+      enabled: true # 自主行动总开关；这是意愿层，不绕过通道节流
+      tick_seconds: 60 # 意愿检查周期（秒）；实际 tick 取它与 life.tick_seconds 的较小值
+      min_gap_seconds: 3600 # 两次主动行动的最小间隔（秒，>=0）
+      daily_soft_limit: 4 # 每日主动行动软上限（>=0）；0 表示当天不再主动发起
     reply:
-      max_rounds: 6
-      turn_timeout_seconds: 120
-      max_chars_per_message: 0 # 0 表示不截断；超过时由终端分段投递
+      max_rounds: 6 # 单回合工具调用循环上限（>=1），达到后停止继续调用工具
+      turn_timeout_seconds: 120 # 单回合总超时（秒），必须为正数
+      max_chars_per_message: 0 # 单条出站字符上限（>=0）；0 = 不截断，超过时由终端分段投递
     tools:
       mcp_enabled: true # 接入 data/mcp.json 里的外部工具；空的 mcpServers 不连任何 server
       skills_enabled: true # 加载 data/skills/*/SKILL.md，只披露索引，正文按需读取
     world:
-      consume: true
-      max_hypotheses_used: 2
-      trust_threshold: 0.5
+      consume: true # 是否接收并缓存 cosmos 推送的 world.inference 事件；false 时忽略后续推演结果
+      max_hypotheses_used: 2 # 注入提示词的假设条数上限（>=0）；0 不注入假设
+      trust_threshold: 0.5 # 采纳假设的最低置信度（0~1），低于此值不注入
     # 生活层：活动、移动与精力；tick 与 initiative.tick_seconds 取较小值。
     life:
-      enabled: true
-      tick_seconds: 60
-      plan_minutes: 40
-      max_turns_per_day: 40
-      min_gap_seconds: 300
-      turn_timeout_seconds: 45
-      max_rounds: 3
-      energy_start: 0.8
-      rest_threshold: 0.25
-      workspace_writes: true
+      enabled: true # false 时不启动生活状态机，只保留对话与主动回合
+      tick_seconds: 60 # 生活状态机检查周期（秒），必须为正数
+      plan_minutes: 40 # 没有活动且规划为空时，隔多少分钟重排（>0）
+      max_turns_per_day: 40 # 每日生活回合上限（>=0）
+      min_gap_seconds: 300 # 两次生活回合的最小间隔（秒，>=0）
+      turn_timeout_seconds: 45 # 单个生活回合超时（秒），必须为正数
+      max_rounds: 3 # 单个生活回合的工具调用轮数上限（>=1）
+      energy_start: 0.8 # 初始精力（0~1），首次启动时写入状态
+      rest_threshold: 0.25 # 精力低于此值进入休息模式（0~1）
+      workspace_writes: true # 是否允许生活层写工作区文件
   cosmos:
     # ---------- 契约 ----------
     contract:
-      api_version: "1.0" # 主版本不一致直接拒绝连接，不做兼容猜测
-      contract_version: "1.0.0" # 契约模型版本；Aliya 侧只校验主版本
+      api_version: "1.0" # 控制面协议版本，随握手返回给客户端；不参与连接校验
+      contract_version: "1.0.0" # 契约模型版本；主版本必须为 1.x，否则拒绝连接（不做兼容猜测）
       state_dir: data/state # 桌面布局、统计、轨迹等运行数据；已被 .gitignore 忽略
     # ---------- 通讯链路 ----------
     link:
-      heartbeat_seconds: 30 # 超过此时长没有心跳判 unstable
-      down_after_seconds: 90 # 超过此时长判 down；down 期间消息进队列
-      queue_limit: 1000 # 中断期积压上限，超出丢弃最旧并告警
-      replay_on_recover: true # 链路恢复后重放积压消息
+      heartbeat_seconds: 30 # 超过此时长没有心跳判 unstable（秒，>0）
+      down_after_seconds: 90 # 超过此时长判 down（秒，>0，应大于 heartbeat_seconds）；down 期间消息进队列
+      queue_limit: 1000 # 中断期积压上限（>=1），超出丢弃最旧并告警
+      replay_on_recover: true # 链路恢复后按序重放积压消息
       suppress_proactive_when_down: true # 断链时抑制主动消息，避免恢复后刷屏
     # ---------- 调度 ----------
     dispatch:
-      mode: suggest # suggest（默认，交 Aliya 确认）/ auto（高置信度直接执行）
-      auto_threshold: 0.75 # auto 模式的最低置信度
-      min_confidence: 0.6 # 低于此值转 clarify，不硬上
-      high_threshold: 0.9 # 一级检索达到此分数时跳过模型精排
-      max_candidates: 5 # 精排时最多给模型几张卡片
-      max_parallel: 3 # 整批并发上限
-      dedupe_window_seconds: 60 # 幂等去重窗口
-      plan_timeout_seconds: 5 # plan 调用超时
-      match_fallback_on_error: true # 匹配模型失败时回退到检索结果
+      mode: suggest # suggest（默认，只出计划交 Aliya 确认）/ auto（置信度达标才直接执行）
+      auto_threshold: 0.75 # auto 模式下直接执行的置信度下限（0~1）；未达标时只返回计划，不自动提交
+      min_confidence: 0.6 # 模型精排结果低于此分数转 clarify（0~1），不硬上
+      high_threshold: 0.9 # 唯一候选且检索分达到此值时跳过模型精排；模型失败回退时也用它区分 single / clarify（0~1）
+      max_candidates: 5 # 检索后最多把几张候选卡片交给模型精排（>=1）
+      max_parallel: 3 # 同时执行的任务上限（>=1，全局信号量）
+      dedupe_window_seconds: 60 # 同一请求的幂等去重窗口（秒，>=0）
+      plan_timeout_seconds: 5 # 模型精排调用超时（秒，>0）
+      match_fallback_on_error: true # 匹配模型失败/超时时回退到检索结果；false 则直接抛错
     # ---------- 桌面 ----------
     desktop:
-      groups: # 分组顺序即面板展示顺序
+      groups: # 分组声明；按 order 升序决定面板展示顺序
         - {key: dev, title: 开发工具, order: 10}
         - {key: web, title: 联网, order: 20}
         - {key: media, title: 内容处理, order: 30}
         - {key: general, title: 通用, order: 90}
-      progress_throttle_ms: 1000 # 进度事件尾沿节流，避免高频刷新
-      reconcile_seconds: 30 # 全量对账周期
-      max_content_chars: 2000 # 单条回传文本上限，超出按段落分段
-      history_limit: 5 # 单卡详情里的最近任务数
+      progress_throttle_ms: 1000 # 进度事件尾沿节流（毫秒，>=0），避免高频刷新
+      reconcile_seconds: 30 # 全量对账周期（秒，>0）
+      max_content_chars: 2000 # 单条回传文本上限（字符，>0），超出按段落分段
+      history_limit: 5 # 单卡详情里保留的最近任务数（>=1）
     # ---------- 用户状态 ----------
     presence:
       enabled: true # false 时 get_presence() 返回 unknown 快照
-      ttl_seconds: 30 # 超过此时长的快照标 stale
-      idle_after_seconds: 300 # online → away
-      offline_after_seconds: 900 # away → offline
+      ttl_seconds: 30 # 超过此时长的快照标 stale（秒，>=0）
+      idle_after_seconds: 300 # online → away 的空闲阈值（秒，>0）
+      offline_after_seconds: 900 # away → offline 的空闲阈值（秒，>0，应大于 idle_after_seconds）
       panel:
         show_mood: false # 情绪默认不进常驻面板（对等隐私）
         show_device: false # 设备信息默认不展示
@@ -204,87 +210,96 @@ agent:
       # 默认只监听回环地址；绑定其它地址时必须配置 token_env，否则拒绝启动。
       # 协议见 agent/cosmos/services/ws_channel.py 顶部说明。
       ws:
-        enabled: true # 默认开启；只监听回环地址，CLI 启动时会自动关闭
-        host: 127.0.0.1
-        port: 8780 # 0 表示由系统分配（测试用）
-        path: /ws
-        token_env: "" # 留空不校验；对外监听时必填（如 ALIYA_WEB_TOKEN）
-        queue_limit: 200 # 单客户端出站积压上限，满了丢最旧并告警
-        default_session_id: web # 浏览器未声明 session_id 时使用
-        history_limit: 20 # 握手后补发的最近对话条数；0 关闭
-      conversation_turns: 40 # 信封里携带的最近轮次
-      summary_chars: 800 # 更早内容的摘要长度上限
-      context_max_tokens: 16000 # 上下文预算；超限先摘要再裁剪
-      summary_batch_turns: 4 # 每积累几轮旧内容压一次摘要
-      session_ttl_hours: 72 # 空闲会话回收
-      max_sessions: 200 # 会话数上限；超出按最久未活跃回收
-      pinned_fact_ttl_days: 30 # 偏好/约束等固定事实保留天数
-      max_parts: 24 # 建议分段上限；超出仍完整投递，只记告警
-      segment_hard_max_chars: 8000 # 代码块/URL 的硬上限
+        enabled: true # true 才启动通道；只监听回环地址，CLI 启动时会强制关闭（Settings 内置默认是 false）
+        host: 127.0.0.1 # 监听地址；非回环地址必须配置 token_env
+        port: 8780 # 监听端口（0~65535）；0 表示由系统分配（测试用）
+        path: /ws # WebSocket 路径，不匹配的连接会被关闭
+        token_env: "" # 存放访问令牌的环境变量名；留空不校验，对外监听时必填（如 ALIYA_WEB_TOKEN）
+        queue_limit: 200 # 单客户端出站积压上限（>=1），满了丢最旧并告警
+        default_session_id: web # 浏览器未声明 session_id 时使用的会话标识
+        history_limit: 20 # 握手后补发的最近对话条数（0~200）；0 关闭
+      conversation_turns: 40 # 信封里携带的最近轮次（>=1）
+      summary_chars: 800 # 更早内容的摘要长度上限（字符，>=0）
+      context_max_tokens: 16000 # 上下文预算（>=256）；超限先摘要再裁剪
+      summary_batch_turns: 4 # 每积累几轮旧内容压一次摘要（>=1）
+      session_ttl_hours: 72 # 空闲会话回收时长（小时，>=1）
+      max_sessions: 200 # 会话数上限（>=1）；超出按最久未活跃回收
+      pinned_fact_ttl_days: 30 # 偏好/约束等固定事实保留天数（>=1）
+      max_parts: 24 # 建议分段上限（>=1）；超出仍完整投递，只记告警
+      segment_hard_max_chars: 8000 # 代码块/URL 的硬上限（字符，>=100）；超过才继续切
       unanswered_notice: true # 是否向 Aliya 暴露 unanswered_count；false 时传 0
       delivery:
-        retry: 3 # 出站投递失败后的重试次数
-        retry_backoff_seconds: 2 # 指数退避基数
+        retry: 3 # 出站投递失败后的重试次数（>=0）
+        retry_backoff_seconds: 2 # 指数退避基数（秒，>=0）
         dead_letter: true # 重试耗尽后写 dead_letters.jsonl
-      redaction: # 出站前的脱敏开关；默认全开
-        mask_agent_ids: true
-        mask_task_ids: true
-        mask_dispatch_ids: true
-        mask_error_types: true
-        mask_stack: true
-        mask_secrets: true
-        mask_pii: true
+      redaction: # 出站前的脱敏开关；默认全开，按规则名匹配
+        mask_agent_ids: true # 遮住内部 agent id
+        mask_task_ids: true # 遮住 task id
+        mask_dispatch_ids: true # 遮住 dispatch id
+        mask_error_types: true # 遮住异常类型名
+        mask_stack: true # 遮住堆栈
+        mask_secrets: true # 遮住密钥 / 令牌等敏感串
+        mask_pii: true # 遮住手机号、邮箱等个人信息
         warn_on_hit: true # 命中脱敏规则时告警，便于发现上游泄漏
       proactive:
         enabled: true # false 时只能被动回复
-        min_interval_seconds: 3600 # 两条主动消息的最小间隔
-        daily_limit: 6 # 每日硬上限；urgency 也不能突破
-        hourly_limit: 2 # 每小时普通打扰预算；urgency>=0.8 可突破，仍受每日上限约束
-        history_window_days: 14 # 历史画像窗口；太短不稳，太长反应慢
-        reply_window_minutes: 30 # 超过这个时间回话不算「有回应」
+        min_interval_seconds: 3600 # 两条主动消息的最小间隔（秒，>=0）
+        daily_limit: 6 # 每日硬上限（>=0）；0 表示禁止主动消息，urgency 也不能突破
+        hourly_limit: 2 # 每小时普通打扰预算（>=0）；0 表示不限；urgency>=0.8 可突破，仍受每日上限约束
+        history_window_days: 14 # 历史画像窗口（天，>=1）；太短不稳，太长反应慢
+        reply_window_minutes: 30 # 超过这个时间回话不算「有回应」（分钟，>=1）
         # 默认不设免打扰：人设里她会失眠、熬夜刷信息、睡不着时找人说话。
         # 需要时再填，例如 ["23:30-07:30"]，按用户时区；被拦消息进延迟队列，不丢弃。
         quiet_hours: []
     # ---------- 世界推理 ----------
     world:
-      enabled: true # 基于 llm.chat 的世界推理；false 时仍启动但不触发
+      enabled: true # true 才建推理端口并注册触发；false 时不启动推演，已缓存结果仍可读取
       # 端点与密钥复用顶层 llm.chat；没配 api_key 时推演失败，主链路照常运行。
-      infer_timeout_seconds: 30 # 单次推演超时（含修复重试）；超时保留旧结果并标 stale
+      infer_timeout_seconds: 30 # 单次推演超时（秒，含一次修复重试）；超时保留旧结果并标 stale
       llm:
         model: null # null = 沿用 llm.chat.model；填同一端点上的便宜模型名即可单独降本
-        temperature: 0.4 # 低温度换稳定结论；null 表示跟随端点默认值
-        max_tokens: 2400 # 结构化输出上限；过小会导致 JSON 被截断（1200 会顶满截断）
-      ttl_seconds: 600 # 结果缓存与 stale 判定共用这个时长
-      failure_backoff_seconds: 300 # 连续 3 次失败后暂停，避免持续打爆端口
-      max_hypotheses: 3 # 最多保留 3 条；端口多给会被截断并 WARNING
+        temperature: 0.4 # 采样温度（0~2）；低温度换稳定结论，null 表示跟随端点默认值
+        max_tokens: 2400 # 结构化输出上限（>=1）；过小会导致 JSON 被截断（1200 会顶满截断）
+      ttl_seconds: 600 # 结果缓存与 stale 判定共用这个时长（秒，>=0）
+      failure_backoff_seconds: 300 # 连续 3 次失败后暂停自动触发（秒，>=0），避免持续打爆端点
+      max_hypotheses: 3 # 保留的假设条数，取值范围 1~3；越界会在配置加载期校验失败
       history:
-        window_days: 14 # 世界推理历史窗口；装配时传给终端统计
-        min_sample_days: 3 # 少于 3 天不采信 active_hours，防止冷启动误判
+        window_days: 14 # 世界推理历史窗口（天，>=1）；装配时传给终端统计
+        min_sample_days: 3 # 少于 3 天不采信 active_hours（>=0），防止冷启动误判
       triggers:
         presence_change: true # 在线状态翻转：最值得立即推演的事件
         dispatch_finished: true # 任务结束触发；false 时忽略 dispatch.finished
         silence_thresholds_minutes: [30, 120, 360] # 静默跨过这些分钟数各触发一次
         user_message: false # 用户正在对话，推演反而添乱
         # 显著性门控：低于阈值的事件直接丢弃，不进合并窗口。
-        min_salience: 0.35
-        high_salience_window_seconds: 30 # 越接近 1 窗口越短，最短 30s
-        low_salience_window_seconds: 300 # 低显著事件最长等待 300s
-        reconcile_seconds: 600 # 定时对账，只兜底不承担主触发
-        model_path: null # 校准后可指向 data/state/world_trigger_model.json；损坏自动退回规则
+        min_salience: 0.35 # 显著性阈值（0~1）；分数只决定「现在推不推」，不决定推什么
+        high_salience_window_seconds: 30 # 显著性 >=0.8 时使用的短合并窗口（秒，>=0）
+        low_salience_window_seconds: 300 # 低显著事件的最长合并窗口（秒，>=0）；0.35~0.8 之间线性插值
+        reconcile_seconds: 600 # 定时对账周期（秒，>0），只兜底不承担主触发
+        model_path: null # 校准后可指向 data/state/world_trigger_model.json；缺失/损坏自动退回规则打分
       calibration:
-        # 离线校准报告存在时，启动期自动回填 temperature / min_salience
+        # 离线校准报告存在且字段合法时，启动期用报告里的值覆盖本进程的
+        # calibration.temperature（默认 1.5，骨架未列出）与 triggers.min_salience
+        # （不写回 YAML）；报告缺失、结构非法或数值越界时保持配置原值。
         report_path: data/state/world_calibration.json
       policy:
-        horizon: 2 # 两步前瞻；当前实现最多 3 步
-        discount: 0.8 # 前瞻折扣；越小越短视
+        horizon: 2 # 前瞻步数，取值范围 1~3（当前实现最多 3 步）
+        discount: 0.8 # 前瞻折扣（0~1）；越小越短视
       belief:
         enabled: true # false 时每轮从零推断，只保留结果快照
-        observation_weight: 0.6 # 0=完全信旧信念，1=完全信本轮观测
+        observation_weight: 0.6 # 新观测权重（0~1）：0=完全信旧信念，1=完全信本轮观测
       trace_enabled: true # 关闭后不写轨迹，离线校准/回放不可用
-      trace_max_bytes: 5000000 # world_trace.jsonl 超过后轮转为 .1
+      trace_max_bytes: 5000000 # world_trace.jsonl 达到此字节数后轮转为 .1（覆盖旧 .1）；0 关闭轮转
     # 运行期注册默认关闭；Aliya 无权开启，只能读已注册工具。
-    allow_runtime_registration: false
-    # 子 agent 注册示例：module/handler 指向实现，card 是 AgentCard 的 YAML 形态。
+    allow_runtime_registration: false # true 才允许运行期（source=runtime）注册新 agent；配置声明的注册不受此开关影响
+    # 子 agent 注册：id 为唯一标识；module + handler 指向实现（handler 缺省为 handle）；
+    # card 是 AgentCard 的 YAML 形态，字段说明见下。
+    #   card.desktop：group 必须是 desktop.groups 里的 key（未声明则落 general）；
+    #     order 控制同组排序；visible / pinned 控制是否展示与置顶。
+    #   card.execution：timeout_seconds（>0，默认 120）/ max_concurrent（>=1）/
+    #     queue（并发满时是否排队）/ cancel_on_supersede（新任务是否取消同会话旧任务）/
+    #     retryable（失败是否允许重新提交）/ heartbeat_seconds（>0，默认 30，超时判 stalled）。
+    #   card.permissions：read_presence / presence_fields / notify_user / read_conversation。
     agents:
       - id: echo
         module: agent.cosmos.registry.echo

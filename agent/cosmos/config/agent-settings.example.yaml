@@ -3,8 +3,9 @@
 # 用法：把 agent: 整段并入 data/config/cosmos.yaml。
 # 注意：本文件只是带注释的样例，不会被进程直接加载；真正生效的是
 #       data/config/cosmos.yaml（缺失字段回退 core/config/settings.py 默认值）。
-# 说明：字段与 core/config/settings.py 的 AgentSettings 一一对应，
-#       加载时由 pydantic 校验；未知键在加载期 WARNING 并忽略。
+# 说明：字段与 core/config/settings.py 的 AgentSettings 对齐；样例只列常用项，
+#       未列出的字段回退内置默认值。加载时由 pydantic 校验，越界直接报错；
+#       未知键在加载期 WARNING 并忽略（Settings 默认 extra=ignore）。
 # 约定：
 #   - 字段与各章文档一一对应，不存在「写了但代码不认」的隐式键；
 #     未知键在加载期 WARNING 并忽略（Settings 默认 extra=ignore）。
@@ -15,9 +16,9 @@ agent:
   cosmos:
     # ---------- 契约 ----------
     contract:
-      api_version: "1.0" # 主版本不一致时拒绝连接，不做兼容猜测
-      contract_version: "1.0.0" # 契约模型版本；Aliya 侧校验主版本
-      state_dir: data/state # 桌面布局等运行数据，不进配置文件
+      api_version: "1.0" # 控制面协议版本，随握手返回给客户端；不参与连接校验
+      contract_version: "1.0.0" # 契约模型版本；主版本必须为 1.x，否则拒绝连接（不做兼容猜测）
+      state_dir: data/state # 桌面布局、统计、轨迹等运行数据目录；相对当前工作目录
 
     # ---------- 通讯链路（01-architecture.md 3.1）----------
     # 人设里「曲率航行期间通讯中断」对应这里的 down：双向消息进队列，恢复后重放。
@@ -33,7 +34,7 @@ agent:
       mode: suggest # suggest（默认，交 Aliya 确认）/ auto（高置信度直接执行）
       auto_threshold: 0.75 # auto 模式的最低置信度
       min_confidence: 0.6 # 低于此值转 clarify，不硬上
-      high_threshold: 0.9 # 一级检索达到此分数时跳过模型精排
+      high_threshold: 0.9 # 唯一候选且检索分达到此值时跳过精排；模型失败回退时也用它区分 single / clarify
       max_candidates: 5 # 精排时最多给模型几张卡片
       max_parallel: 3 # 整批并发上限
       dedupe_window_seconds: 60 # 幂等去重窗口
@@ -87,7 +88,7 @@ agent:
         retain_aggregate_days: 30 # 聚合指标保留（本地）
         expose_to_subagents: false # 子 agent 默认不可见
         never_echo_to_user: true # 状态永不写进给用户的消息
-        address_as: 你 # 对 Aliya 呈现时对端的称呼，禁止「玩家/用户」
+        address_as: 你 # 对 Aliya 呈现时对端的称呼；只接受「你」，写其它值会回落并告警
       wording:
         # 可解读表述的阈值文案，便于按语言/风格调整；为 null 时用内置默认
         online_idle_template: null
@@ -110,7 +111,7 @@ agent:
         retry: 3 # 出站投递失败后的重试次数
         retry_backoff_seconds: 2 # 指数退避基数
         dead_letter: true # 重试耗尽后写 dead_letters.jsonl
-      redaction:
+      redaction: # 出站前的脱敏开关；默认全开，关闭某项只影响对应的规则
         mask_agent_ids: true
         mask_task_ids: true
         mask_dispatch_ids: true
@@ -122,7 +123,7 @@ agent:
       proactive:
         enabled: true # false 时 Aliya 只能被动回复，不能主动发起
         min_interval_seconds: 3600 # 两条主动消息的最小间隔
-        daily_limit: 6 # 每日硬上限；urgency 也不能突破
+        daily_limit: 6 # 每日硬上限；0 表示禁止主动消息，urgency 也不能突破
         # 默认不设免打扰：人设里她会失眠、熬夜刷信息、在睡不着时找人说话。
         # 需要时再填，例如 ["23:30-07:30"]，按用户时区；被拦的消息进延迟队列，不丢弃。
         quiet_hours: []
@@ -130,13 +131,13 @@ agent:
         max_backoff_multiplier: 4 # 退避倍率上限，避免间隔无限增长
         cancel_window_seconds: 5 # 用户发言后取消待发消息的窗口
         input_delay_seconds: 10 # 用户正在输入时延迟投递
-        hourly_limit: 2 # 每小时普通打扰预算；urgency>=0.8 可突破，仍受每日上限约束
+        hourly_limit: 2 # 每小时普通打扰预算；0 表示不限；urgency>=0.8 可突破，仍受每日上限约束
         history_window_days: 14 # 历史画像窗口；太短不稳，太长反应慢
         reply_window_minutes: 30 # 超过这个时间回话不算「有回应」
 
     # ---------- 世界推理（07-world-reasoning.md） ----------
     world:
-      enabled: true # 基于 llm.chat 的世界推理；false 时仍启动但不触发
+      enabled: true # true 才建推理端口并注册触发；false 时不启动推演，已缓存结果仍可读取
       # 端点与密钥复用顶层 llm.chat；没配 api_key 时推演失败，主链路照常运行。
       infer_timeout_seconds: 30 # 单次推演超时（含修复重试）；超时保留旧结果并标 stale
       llm:
@@ -145,7 +146,7 @@ agent:
         max_tokens: 2400 # 结构化输出上限；1200 会顶满截断成不完整 JSON
       ttl_seconds: 600 # 结果缓存与 stale 判定共用这个时长
       failure_backoff_seconds: 300 # 连续 3 次失败后暂停，避免持续打爆端口
-      max_hypotheses: 3 # 最多保留 3 条；端口多给会被截断并 WARNING
+      max_hypotheses: 3 # 保留的假设条数，取值范围 1~3；越界会在配置加载期校验失败
       history:
         window_days: 14 # 世界推理历史窗口；装配时传给终端统计
         min_sample_days: 3 # 少于 3 天不采信 active_hours，防止冷启动误判
@@ -157,8 +158,8 @@ agent:
         # 显著性门控（借鉴 TGL）：低于阈值的普通事件不触发推演。
         # 分数只决定「现在推不推」，不决定推什么。
         min_salience: 0.35
-        high_salience_window_seconds: 30 # 越接近 1 窗口越短，最短 30s
-        low_salience_window_seconds: 300 # 低显著事件最长等待 300s
+        high_salience_window_seconds: 30 # 显著性 >=0.8 时使用的短合并窗口（秒）
+        low_salience_window_seconds: 300 # 低显著事件的最长合并窗口（秒）；0.35~0.8 之间线性插值
         reconcile_seconds: 600 # 定时对账，只兜底不承担主触发
         # 轻量触发分类器权重（JSON）；null 时用规则打分。
         # 由 `python -m agent.cosmos.world.calibration --model-out ...` 产出。
@@ -175,9 +176,9 @@ agent:
         model_weight: 0.45 # 与 evidence_weight 一起归一化，不是硬编码相加
         evidence_weight: 0.55 # 证据接地越好，校准后的置信度越高
         min_hypothesis_confidence: 0.2 # 低于该值的假设不进入 Aliya 决策
-        report_path: data/state/world_calibration.json # 存在时启动期自动回填
+        report_path: data/state/world_calibration.json # 存在且字段合法时，启动期用报告值覆盖本进程的 temperature / min_salience（不写回 YAML）
       trace_enabled: true # 关闭后不写轨迹，离线校准/回放不可用
-      trace_max_bytes: 5000000 # world_trace.jsonl 超过后轮转为 .1
+      trace_max_bytes: 5000000 # world_trace.jsonl 达到此字节数后轮转为 .1；0 关闭轮转
 
     # ---------- 子 agent 注册（02-registry.md） ----------
     # module + handler 指向实现；card 是 AgentCard 的 YAML 形态。
@@ -226,9 +227,9 @@ agent:
             timeout_seconds: 60
             max_concurrent: 1
             queue: true
-            cancel_on_supersede: false
-            retryable: true
-            heartbeat_seconds: 20
+            cancel_on_supersede: false # true 时，同会话同 agent 提交新任务会取消未完成的旧任务
+            retryable: true # 失败后是否允许重新提交
+            heartbeat_seconds: 20 # 执行期心跳间隔（秒，>0）；超过该时长无上报判 stalled
           permissions:
             read_presence: false
             presence_fields: []
