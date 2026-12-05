@@ -34,6 +34,8 @@ FEATURE_NAMES: tuple[str, ...] = (
     "status_cancelled",
     "minutes",
     "delta",
+    #: 好奇心触发由运行时不确定性驱动；追加在末尾，旧权重缺这一列按 0 处理
+    "kind_curiosity",
 )
 
 

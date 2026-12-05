@@ -64,6 +64,7 @@ _METHODS = frozenset(
         "get_world_view",
         "refresh_world",
         "set_aliya_context",
+        "report_world_outcome",
         "deliver",
         "notify",
         "send_proactive",

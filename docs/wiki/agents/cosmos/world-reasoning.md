@@ -169,6 +169,7 @@ class TaskSignal(BaseModel):
 
 class OutcomeSignal(BaseModel):
     status: Literal["ok", "partial", "failed", "cancelled"]
+    label: str            # 任务标签；账本据此把「消失的任务」与「结束的结果」精确配对
     finished_minutes_ago: int
     elapsed_seconds: float
 ```
@@ -253,6 +254,7 @@ class WorldInferenceDigest(BaseModel):
     snapshot: str
     confidence: float
     signals_used: list[str]
+    prediction: WorldPrediction | None = None   # 上一轮承诺的预测，供本轮对账
 ```
 
 只给上一轮结论的摘要，不给全文。目的是让推理侧能「在旧结论上更新」，又不会把历史推演全文塞进上下文。
@@ -296,6 +298,20 @@ class ReachablePlace(BaseModel):
 船图是共享只读事实（`agent/cosmos/contracts/ship.py` + `data/world/ship.json`），cosmos 与 Aliya 都只读。
 世界推理只把「一步可达」的舱室放进 `reachable`，避免给出到不了的建议；`location` 或 `comms` 缺失时 `reachable` 为空。
 
+### 3.12 WorldPrediction
+
+```python
+class WorldPrediction(BaseModel):
+    horizon_minutes: int = 30                 # 预测时域
+    online_prob: float | None                 # 届时用户在线概率
+    reply_prob: float | None                  # 若开口，用户会回应的概率
+    task_done_prob: float | None              # 运行中任务顺利结束的概率
+    link_stable_prob: float | None            # 通讯链路保持可用的概率
+    note: str = ""                            # 一句话：接下来会发生什么
+```
+
+世界模型只有「先说会发生什么、再看有没有发生」才能被证伪。四项概率都必须对应下一轮输入里能直接观测的字段，留 `null` 表示这项没判断，不允许用 `0.5` 伪装成有判断。桥接层下一轮用它们计算 `prediction_error`；超过 `horizon_minutes × 2`（最少 10 分钟）的旧预测不再归因。
+
 ---
 
 ## 4. WorldInference
@@ -321,6 +337,11 @@ class WorldInference(BaseModel):
     expected_value: float | None = None             # 置信度×紧迫度×可打扰度
     action_choice: ActionChoice | None = None       # 有限时域 EFE 选出的行动
     self_view: SelfView | None = None               # 对她处境的一句话判断
+    prediction: WorldPrediction | None = None       # 对下一时段的可验证预测
+    prediction_breakdown: dict[str, float] = {}     # 本轮 surprise 分项（online/reply/task/link）
+    prediction_reliability: dict[str, float] = {}   # 各预测维度的当前可靠度（0–1）
+    state_consistency: float = 1.0                  # 与上一轮的世界自洽程度（0–1）
+    dropped_entities: list[str] = []                # 找不到解释的丢失实体（如 task:修复登录）
 
 class Hypothesis(BaseModel):
     statement: str        # "你可能在忙别的，稍后会回来"
@@ -348,6 +369,7 @@ class ActionChoice(BaseModel):
     total_efe: float = 0.0    # efe + discount × lookahead
     rationale: str = ""
     target: str | None = None # 由对应 ActionWindow 带过来的目的地
+    gated: bool = False       # 置信不足被降级为 observe；Aliya 不应把它当方向
 
 class SelfView(BaseModel):
     situation: str        # 用「你」称呼她，≤ 40 字
@@ -355,7 +377,7 @@ class SelfView(BaseModel):
     reason: str = ""
 ```
 
-`ActionKind` 取值为 `wait / observe / check_in / offer_help / notify / act`。端口负责写 `inference_id / snapshot / hypotheses / action_windows / signals_used / confidence / self_view`（`action_windows` 内可带 `target`）；`revision / confidence_breakdown / belief / prediction_error / urgency / action_choice` 由 cosmos 侧补齐，端口不写也不会被拒绝。
+`ActionKind` 取值为 `wait / observe / check_in / offer_help / notify / act`。端口负责写 `inference_id / snapshot / hypotheses / action_windows / signals_used / confidence / self_view / prediction`（`action_windows` 内可带 `target`）；`revision / confidence_breakdown / belief / prediction_error / prediction_breakdown / urgency / action_choice` 由 cosmos 侧补齐，端口不写也不会被拒绝。
 
 ### 4.1 格式约束
 
@@ -401,6 +423,7 @@ class SelfView(BaseModel):
 | 静默跨越阈值 | `silence_minutes` 跨越 30 / 120 / 360 分钟 | 越久越需要重新评估 |
 | 情绪显著变化 | `mood.delta` 超过阈值 | 分数随变化幅度上升，仍受显著性门控 |
 | Aliya 主动请求 | `ControlService.refresh_world()` | 拉模式，Aliya 想立刻要一份新推演 |
+| 好奇心 | 信念不确定性 ≥ `curiosity.uncertainty_threshold`，且距上次满足 `interval_seconds` | 没有外部事件时的认识性行动；受每小时 `max_per_hour` 约束，输入未变时命中指纹缓存不调模型 |
 | 用户消息到达 | **默认不触发** | 用户正在对话，此时 Aliya 有实时上下文，推演反而添乱；可用 `triggers.user_message` 显式打开 |
 
 ### 5.1 节流
@@ -441,7 +464,7 @@ class WorldInferenceEvent(BaseModel):
     age_seconds: float              # 距生成时间
     trigger: Literal[
         "tick", "presence", "dispatch", "silence", "manual",
-        "user_message", "mood", "link",
+        "user_message", "mood", "link", "curiosity",
     ]
 ```
 
@@ -467,6 +490,7 @@ cosmos 允许做的处理：
 | 标记过期 | `stale` / `age_seconds` / `revision` 由 cosmos 填 |
 | 排序 | `hypotheses / action_windows` **不改**；`action_choice` 是 cosmos 侧的 EFE 排序 |
 | 自我视角 | `self_view` 原样交给 Aliya；`ActionWindow.target` 会带到 `ActionChoice.target` |
+| 选择性前瞻 | 整体置信度低于 `calibration.min_action_confidence` 时，侵入性行动降级为 `observe` 并标 `gated=True`，同时清空 `target` |
 
 `action_choice` 现在会被 Aliya 侧消费：`AliyaRuntime._world_action()` 把 `action / observe / check_in / …` 映射成 `stay / move / interact`，作为**生活层的方向输入**（例如「去有信号的地方」），不直接替她排活动、也不替她决定说什么。真正的活动仍由 `LifeLoop` 与规划器决定。
 
@@ -656,6 +680,7 @@ agent:
 | 用户消息 | 0.7 | 默认关闭，避免对话中添乱 |
 | 情绪变化 | 0.6 + \|delta\| | 变化越大越显著，最高 1.0 |
 | 定时对账 | 0.2 | 只作轨迹标注；实际兜底由 `_tick_loop` 直接强制刷新，不经过门控 |
+| 好奇心 | 0.25 + 0.6 × 不确定性 | 低于 0.35 时不触发；不交给离线分类器打分，避免旧权重压掉自主探索 |
 
 高显著事件用 `high_salience_window_seconds`（默认 30s），低显著事件用 `low_salience_window_seconds`（默认 300s）；同一实体在半个窗口内重复出现只算一次。静默巡检按 60s 检查阈值，不依赖定时对账。
 
@@ -672,7 +697,8 @@ agent:
 - `confidence_breakdown` 把置信度拆成 `model / time / presence / tasks / history / mood`，再用温度缩放抑制模型自报偏高。
 - 假设带 `basis_signals`：出现时必须落在 `signals_used` 内，否则丢弃；低于 `min_hypothesis_confidence` 的假设也不进入决策。
 - `urgency × interruptibility × confidence = expected_value`，给终端做打扰预算。
-- 每次推演写一行 `data/state/world_trace.jsonl`（输入指纹、触发原因、结论、信念、置信度分解），用于离线回放与阈值调参；超过 `trace_max_bytes` 轮转为 `.1`。
+- 每次推演写一行 `data/state/world_trace.jsonl`（输入指纹、触发原因、结论、信念、置信度分解、预测与一致性），用于离线回放与阈值调参；超过 `trace_max_bytes` 轮转为 `.1`。
+- `state_consistency` 由 `world/ledger.py` 产出：任务凭空消失、位置无证据跳变都会拉低一致度，进而折价置信度并抬高不确定性；采集关闭不算不一致。
 
 ```yaml
       triggers:
@@ -702,7 +728,9 @@ agent:
 轨迹里的 `prediction_error` 可以当**代理标签**：下一轮误差低，说明上一轮结论对后续观测解释得好。校准器按时间相邻的两条轨迹配对，产出：
 
 - `temperature`：让置信度与实际命中率对齐的温度；
-- `min_salience`：在显著性网格上最大化 F1 的阈值；
+- `min_salience`：在显著性网格上最大化 F1 的阈值；全正/全负样本时 F1 无法区分
+  阈值，返回默认 0.35；启动回填只接受 `>= 0.2` 的报告值，避免异常报告把阈值
+  拉到 0 造成触发风暴；
 - `per_trigger`：各触发来源的样本量、正例率、平均显著性；
 - `classifier`：十几维逻辑回归权重（触发类型、在线状态、任务状态、静默分钟、情绪变化）。
 
@@ -718,7 +746,7 @@ python -m agent.cosmos.world.calibration \
 
 ### 11.5 有限时域 EFE 行动选择
 
-`services/world_policy.py` 在候选行动上做两步前瞻：
+`services/world_policy.py` 在候选行动上做有限时域前瞻，深度由 `policy.horizon` 与 `policy.max_horizon` 决定（不确定性越高越靠近上限）：
 
 ```text
 immediate(a) = 实用价值(a) + 认识价值(a) - 打扰成本(a)
@@ -752,3 +780,220 @@ total(a)     = immediate(a) + γ × max_b immediate(b | T(s, a))
 `refresh(force=True)` 只绕过节流与退避；是否复用指纹缓存由
 `reuse=True` 控制。事件触发和 `refresh_world()` 会带 `reuse=True`，显式
 `get_world_view(force=True)` 默认不复用，以拿到新结果。
+
+### 11.7 自主闭环：预测 → 对账 → 门控 → 好奇
+
+参谋要能自主，不能只做「有事件才总结」。当前实现补了四段闭环，均不改变
+「世界推理不执行、不经手消息」的边界：
+
+| 环节 | 实现 | 作用 |
+| --- | --- | --- |
+| 预测 | 端口输出 `prediction`（在线/回话/任务/链路四项概率） | 结论从「描述现在」升级为「承诺接下来」，可被证伪 |
+| 对账 | `_prediction_surprise()` 下一轮比对观测，按权重算 `prediction_error` 与 `prediction_breakdown` | 模型能「感到意外」；误差可归因到具体维度，而不再只看在线概率 |
+| 门控 | `_gate_choice()` 在置信度低于 `min_action_confidence` 时把 `check_in / offer_help / notify / act` 降级为 `observe` | 屏蔽低置信前瞻，避免把猜测变成打扰 |
+| 好奇 | `_curiosity_loop()` 在不确定性高、久无事件时主动补一次推演 | 认识性行动：为降低不确定性主动采样世界，而不是等事件叫醒 |
+
+两点边界：
+
+- 好奇心不是固定轮询：不确定性低于阈值或超出每小时预算就不触发；输入没变时
+  指纹缓存命中，不产生模型调用。被去重或合并窗口吞掉的那次不计入配额。
+- `world_trace.jsonl` 每次追加 `prediction`、`prediction_breakdown`、
+  `action_gated`、`previous_action`，把「上一轮选了什么 → 这一轮误差多少」
+  串起来，供后续学习行动效用；当前只落盘，不据此改权重。
+
+Aliya 侧只采纳「新鲜且未被门控」的建议：`stale=True`、超过 `ttl_seconds` 或
+`action_choice.gated=True` 时，`_world_action()` 返回 `None`，不驱动生活层移动。
+过期结论比没有结论更危险，宁可这一轮不动；但过期视图仍会进入提示词，只是标注
+「这是较早前的判断，可能已经过时」，由她自己决定要不要参考。
+
+```yaml
+      curiosity:
+        enabled: true
+        interval_seconds: 900
+        uncertainty_threshold: 0.55
+        max_per_hour: 4
+      calibration:
+        min_action_confidence: 0.45
+```
+
+### 11.8 世界一致性账本与自适应前瞻
+
+#### 一致性账本
+
+`agent/cosmos/world/ledger.py` 只对比相邻两轮里可观测实体的存在与取值：
+
+| 实体 | 来源 |
+| --- | --- |
+| `user.online` | `presence.online_state`（`unknown` 不记录） |
+| `task:<label>` | `tasks.running[].label` |
+| `aliya.place` / `aliya.activity` | `self_state.location / activity` |
+| `link.state` | `link.state` |
+
+判定规则：
+
+- **任务消失**：最近 `TASK_FINISH_WINDOW_MINUTES`（10 分钟）内，必须有**同标签**的结束结果才算正常收尾；标签为空的结果不能证明具体任务已结束。否则进入 `dropped_entities`。
+- **位置跳变**：`self_state.since_minutes > MOVE_WINDOW_MINUTES`（5 分钟）仍然换舱室，视为没有移动证据的瞬移。
+- **采集关闭**：`presence` 缺失或 `unknown` 只表示「看不见」，不算世界不一致。
+- 一致度 `consistency = max(0.4, 1 − 无解释项 / 上一轮实体数)`；单轮抖动不会把结论清零。
+
+折价方式：
+
+```text
+confidence        *= 0.7 + 0.3 × consistency
+belief.uncertainty += (1 − consistency) × 0.3
+```
+
+置信度下降会让 EFE 更偏向观察；不确定性上升会提高观察/确认类行动的认识价值。`action_choice.gated` 仍可能在置信不足时把侵入性行动降级。
+
+账本在每轮组装输入后推进，**端口调用失败也会记录世界变化**：否则失败期间
+消失的实体会在下一轮成功推演时被误判成一次性丢失。
+
+#### 自适应前瞻
+
+```text
+depth = clamp(horizon + round((max_horizon − horizon) × uncertainty), horizon, max_horizon)
+```
+
+| 配置 | 行为 |
+| --- | --- |
+| `policy.adaptive=false` | 始终使用 `policy.horizon` |
+| `policy.horizon=1` | 退化为一步 EFE，`lookahead=0` |
+| 不确定性高 | 靠近 `max_horizon`，多看一步后果 |
+
+计算成本不变：候选集 ≤ 6、深度 ≤ 3，仍然只是规则递归。
+
+```yaml
+      policy:
+        horizon: 2
+        max_horizon: 3
+        adaptive: true
+        discount: 0.8
+```
+
+### 11.9 行动结果回写与离线归因
+
+自主性不能只看「说了多少」，还要看「说了之后有没有被回应」。这一段把行动结果
+做成可统计、可学习的闭环，但不让 Aliya 自评效果。
+
+#### 回写链路
+
+```text
+Aliya 回合收尾（proactive / activity 且 sent）
+  → ControlService.report_world_outcome(WorldOutcomeReport)
+  → WorldBridgeService.record_outcome()
+  → data/state/world_outcome.jsonl（kind=sent）
+```
+
+`WorldOutcomeReport` 只含 `inference_id / action / origin / executed / sent_at`；
+`replied` 与 `latency_seconds` 由 cosmos 填写，Aliya 上报时留空。
+
+#### 回应判定
+
+在每次推演组装输入后、调用端口前执行：
+
+| 条件 | 结论 |
+| --- | --- |
+| 用户最后一条消息**严格晚于**行动时间，且延迟 ≤ `reply_window_minutes` | `replied=True` |
+| 延迟超过窗口，或超过窗口仍无新消息 | `replied=False` |
+| 用户消息时间不可用（采集关闭），且未超过两倍窗口 | 继续等待，不制造假标签 |
+| 超过两倍窗口仍拿不到时间 | 记 `replied=null`；归因时不计入分母 |
+
+判定只看时间先后，不读消息内容——参谋仍然不经手原文。写入 `kind=judged`
+记录，与 `sent` 按 `inference_id` 对应。
+
+结果文件的可靠性：
+
+- 追加写加锁，`max_bytes` 超限时轮转为 `.1`；
+- 重启时从最近两倍回应窗口内恢复「只有 sent、没有 judged」的行动，避免它们
+  永远等不到结果；
+- 离线归因默认只读最近 14 天（`--window-days`），轮转后的 `.1` 仍参与读取，
+  远古数据不会长期主导权重；
+- pending 队列满时最旧记录会被挤出并告警，便于发现「sent 远多于 judged」。
+
+#### 离线归因
+
+```bash
+python -m agent.cosmos.world.outcomes \
+  --outcomes data/state/world_outcome.jsonl \
+  --out data/state/world_action_weights.json
+```
+
+- 只统计 `judged` 记录；`sent` 是过程记录，不参与分母；
+- 每类行动输出样本数、回应率与平均延迟；
+- 回应率经过先验平滑后回填 `ACTION_UTILITY`，样本少于 3 的行动保持手写先验；
+- 权重写入 `utilities` 字段，值域 `0.05–0.95`，避免一次波动把行动永久拉满或清零。
+
+启用方式：
+
+```yaml
+      policy:
+        action_weights_path: data/state/world_action_weights.json
+      outcome:
+        enabled: true
+        reply_window_minutes: 30
+        max_pending: 32
+        path: null
+        max_bytes: 2000000
+```
+
+`WorldActionSelector` 启动时加载权重；文件缺失、损坏或 key 不在闭集内时自动退回
+手写先验，不阻断启动。当前只在启动时读取，重新训练后需重启 cosmos 生效。
+
+### 11.10 在线预测可靠度与证据规则
+
+#### 预测可靠度
+
+四个预测维度难度不同，不能等权对待。`world/predictor.py` 在线累积每个维度的
+绝对误差，并用 EWMA 得到可靠度：
+
+```text
+error[name]  = decay × error[name] + (1 − decay) × |预测 − 观测|
+reliability  = 1 / (1 + error)
+```
+
+| 行为 | 规则 |
+| --- | --- |
+| 冷启动 | 样本不足 `predictor_min_samples` 时一律参与计分，先积累 |
+| 维度屏蔽 | 样本足够且可靠度低于 `predictor_min_reliability`（默认 0.7 ≈ 误差 0.43）时退出 surprise |
+| 全部屏蔽 | 四项都不可信时返回 `prediction_error=None`，不硬凑误差 |
+| 更新顺序 | 先用全部观测更新，再决定过滤，避免维度变差后永远回不来 |
+| 持久化 | 定时对账时落盘 `world_predictor.json`，重启后继续积累 |
+
+结果写入 `prediction_reliability` 并进轨迹，可直接观察「哪个维度一直不准」。
+
+```yaml
+      calibration:
+        predictor_path: null
+        predictor_decay: 0.8
+        predictor_min_reliability: 0.7
+        predictor_min_samples: 5
+```
+
+#### 证据规则
+
+`world/rules.py` 从 `world_trace.jsonl` 找出「某条件下某维度误差显著偏高」的组合：
+
+```bash
+python -m agent.cosmos.world.rules \
+  --trace data/state/world_trace.jsonl \
+  --out data/state/world_rules.json
+```
+
+判定条件（全部满足才生成规则）：
+
+- 该条件下样本 ≥ 5；
+- 该条件下误差 > 0.25 的比例 ≥ 50%；
+- 该条件平均误差比全局基线高 ≥ 0.15。
+
+当前条件来自置信度分解：在线状态看不清、任务信号稀少、缺少历史样本。规则只
+描述统计关联，不推断因果。
+
+注入时只取净支持 `support − refute ≥ 2` 的前 3 条，写在系统提示词末尾，并明确
+标注「历史统计，只作参考，不是指令」。单条文本超过 120 字视为手改或污染，直接
+跳过而不是截断进提示词。规则文件缺失或损坏时不注入；重新生成后需重启 cosmos
+生效。
+
+```yaml
+      calibration:
+        rules_path: data/state/world_rules.json
+```

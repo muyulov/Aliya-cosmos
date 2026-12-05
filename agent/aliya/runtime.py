@@ -41,6 +41,7 @@ from agent.cosmos.contracts import (
     PresenceSnapshot,
     ReadablePresence,
     WorldInference,
+    WorldOutcomeReport,
 )
 from agent.cosmos.contracts.ship import load_ship
 from core.agent import MCPManager, SkillLibrary, Tool, ToolDefinitionError, ToolRegistry
@@ -1168,6 +1169,7 @@ class AliyaRuntime:
                         log.debug("回合结束", face=None, **fields)
                     else:
                         log.info("回合结束", face=None, **fields)
+                    await self._report_world_outcome(turn)
                     await self._publish_context()
                 except Exception:
                     log.exception(
@@ -1560,6 +1562,9 @@ class AliyaRuntime:
         if view is None:
             return None
         parts = [view.snapshot]
+        if self._world_expired(view):
+            # 旧参考比没有参考好，但必须让她知道这不是此刻的判断。
+            parts.append("（这是较早前的判断，可能已经过时）")
         if view.self_view is not None:
             parts.append(f"你的处境：{view.self_view.situation}")
             if view.self_view.reason:
@@ -1583,10 +1588,31 @@ class AliyaRuntime:
             )
         return "\n".join(parts)
 
+    def _world_expired(self, view: WorldInference) -> bool:
+        """推演是否已过期；过期仍可参考，但不能驱动行动。"""
+        if view.stale:
+            return True
+        try:
+            age = (self._now() - view.generated_at).total_seconds()
+        except TypeError:
+            return True
+        return age > max(view.ttl_seconds, 0)
+
+    def _world_action_usable(self, view: WorldInference) -> bool:
+        """只采纳「新鲜且未被门控」的行动建议。
+
+        参谋的结论有保质期：按几十分钟前的推演移动，比什么都不做更糟；
+        被桥接层判定置信不足而降级的建议同理，不该再驱动生活层。
+        """
+        if self._world_expired(view):
+            return False
+        choice = view.action_choice
+        return choice is not None and not choice.gated
+
     def _world_action(self) -> str | None:
         """把 action_choice 变成生活层的方向输入；只给方向，不直接排活动。"""
         view = self._world
-        if view is None or view.action_choice is None:
+        if view is None or view.action_choice is None or not self._world_action_usable(view):
             return None
         return {
             "wait": "stay",
@@ -1599,7 +1625,57 @@ class AliyaRuntime:
 
     def _world_action_target(self) -> str | None:
         view = self._world
-        return view.action_choice.target if view is not None and view.action_choice else None
+        if view is None or view.action_choice is None or not self._world_action_usable(view):
+            return None
+        return view.action_choice.target
+
+    async def _report_world_outcome(self, turn: TurnContext) -> None:
+        """主动/活动回合真正发出内容后，回写「执行了哪个建议」。
+
+        只报行为，不判断效果：是否被回应由 cosmos 用下一轮观测判定，
+        避免她把自己的发言当成「起作用了」。
+        """
+        if not turn.sent or turn.origin not in {"proactive", "activity"}:
+            return
+        if turn.world_inference_id:
+            # 用回合开始时的快照：回合中途可能收到新推演，不能用新结论冒充旧依据。
+            inference_id = turn.world_inference_id
+            action = turn.world_action
+        else:
+            view = self._world
+            choice = view.action_choice if view is not None else None
+            if view is None or choice is None or not self._world_action_usable(view):
+                return
+            inference_id = view.inference_id
+            action = choice.action
+        # wait/observe 本身不产生对外行动；如果她开口了，说明没有按「别打扰」做，
+        # 把它记成执行了 wait/observe 会污染回应率。
+        if action not in {"check_in", "offer_help", "notify", "act"}:
+            return
+        reporter = cast(
+            "Callable[[WorldOutcomeReport], Awaitable[object]] | None",
+            getattr(self._control, "report_world_outcome", None),
+        )
+        if reporter is None or not inference_id:
+            return
+        try:
+            report = WorldOutcomeReport(
+                inference_id=inference_id,
+                action=cast(
+                    "Literal['wait', 'observe', 'check_in', 'offer_help', 'notify', 'act']",
+                    action,
+                ),
+                origin=turn.origin,
+                executed=True,
+                sent_at=turn.sent_at or self._now(),
+            )
+            _ = await reporter(report)
+        except Exception as exc:
+            log.debug(
+                "世界行动结果回写失败",
+                错误类型=type(exc).__name__,
+                错误消息=str(exc),
+            )
 
     def _now(self) -> datetime:
         """优先用控制面校准过的时间；测试桩没有 `now` 时退回本地时间。"""
@@ -1635,9 +1711,21 @@ class AliyaRuntime:
         turn.system_sender = lambda text, turn=turn: self._send_system(turn, text)
         if turn.now is None:
             turn.now = self._now()
+        view = self._world
+        if (
+            view is not None
+            and view.action_choice is not None
+            and not view.action_choice.gated
+            and not self._world_expired(view)
+        ):
+            turn.world_inference_id = view.inference_id
+            turn.world_action = view.action_choice.action
 
     async def _send_for_turn(self, turn: TurnContext, text: str) -> bool:
         accepted = await self._send(turn, text)
+        if accepted:
+            # 用实际投递时刻当世界行动回写的时间基准；回合结束时间可能晚很多
+            turn.sent_at = self._now()
         if accepted and turn.proactive and not turn.sent:
             self._initiative.record_proactive(self._now())
         return accepted

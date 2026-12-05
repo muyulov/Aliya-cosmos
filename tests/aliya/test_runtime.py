@@ -53,6 +53,7 @@ from agent.cosmos.contracts import (
     TaskHandle,
     TerminalMessage,
     WorldInference,
+    WorldOutcomeReport,
 )
 from core.config.settings import (
     AgentAliyaInboundSettings,
@@ -136,6 +137,9 @@ class FakeControl:
 
     async def set_aliya_context(self, ctx: AliyaContext) -> None:
         self.contexts.append(ctx)
+
+    async def report_world_outcome(self, report: WorldOutcomeReport) -> None:
+        return None
 
     async def describe_desktop(self) -> DesktopSnapshot:
         return DesktopSnapshot(generated_at=datetime.now(UTC), summary="桌面")
@@ -1741,6 +1745,8 @@ def test_world_text_包含自我视角() -> None:
     )
     text = runtime._world_text()
     assert text is not None and "联系不上" in text
+    # NOW 是几天前，提示词必须标明这是旧判断
+    assert "可能已经过时" in text
 
 
 def test_world_action_读取行动选择() -> None:
@@ -1748,7 +1754,7 @@ def test_world_action_读取行动选择() -> None:
         WorldInference.model_validate(
             {
                 "inference_id": "i2",
-                "generated_at": NOW,
+                "generated_at": datetime.now(UTC),
                 "snapshot": "x",
                 "hypotheses": [{"statement": "y", "confidence": 0.9, "basis": "z"}],
                 "action_choice": {
@@ -1762,6 +1768,175 @@ def test_world_action_读取行动选择() -> None:
     )
     assert runtime._world_action() == "move"
     assert runtime._world_action_target() == "galley"
+
+
+def test_world_action_过期不再驱动生活层() -> None:
+    runtime = runtime_with_world(
+        WorldInference.model_validate(
+            {
+                "inference_id": "i3",
+                "generated_at": NOW,
+                "snapshot": "x",
+                "hypotheses": [{"statement": "y", "confidence": 0.9, "basis": "z"}],
+                "action_choice": {"action": "act", "target": "galley"},
+            }
+        )
+    )
+    assert runtime._world_action() is None
+    assert runtime._world_action_target() is None
+
+
+def test_world_action_被门控时不驱动生活层() -> None:
+    runtime = runtime_with_world(
+        WorldInference.model_validate(
+            {
+                "inference_id": "i4",
+                "generated_at": datetime.now(UTC),
+                "snapshot": "x",
+                "hypotheses": [{"statement": "y", "confidence": 0.9, "basis": "z"}],
+                "action_choice": {"action": "observe", "gated": True, "target": "galley"},
+            }
+        )
+    )
+    assert runtime._world_action() is None
+    assert runtime._world_action_target() is None
+
+
+class _OutcomeReporter:
+    """只记录回写内容，不碰真实控制面。"""
+
+    def __init__(self) -> None:
+        self.reports: list[WorldOutcomeReport] = []
+
+    async def report_world_outcome(self, report: WorldOutcomeReport) -> None:
+        self.reports.append(report)
+
+
+def _runtime_with_choice(origin_action: str) -> AliyaRuntime:
+    return runtime_with_world(
+        WorldInference.model_validate(
+            {
+                "inference_id": "i5",
+                "generated_at": datetime.now(UTC),
+                "snapshot": "x",
+                "hypotheses": [{"statement": "y", "confidence": 0.9, "basis": "z"}],
+                "action_choice": {"action": origin_action},
+            }
+        )
+    )
+
+
+async def test_主动回合回写世界行动() -> None:
+    runtime = _runtime_with_choice("check_in")
+    reporter = _OutcomeReporter()
+    runtime._control = cast("ControlPort", cast("object", reporter))
+
+    await runtime._report_world_outcome(TurnContext(sent=True, origin="proactive"))
+
+    assert len(reporter.reports) == 1
+    assert reporter.reports[0].inference_id == "i5"
+    assert reporter.reports[0].action == "check_in"
+
+
+async def test_回写使用实际投递时刻() -> None:
+    runtime = _runtime_with_choice("check_in")
+    reporter = _OutcomeReporter()
+    runtime._control = cast("ControlPort", cast("object", reporter))
+    turn = TurnContext(sent=True, origin="proactive", sent_at=NOW)
+    runtime._bind_turn(turn)
+
+    await runtime._report_world_outcome(turn)
+
+    assert reporter.reports[0].sent_at == NOW
+
+
+async def test_回写使用回合开始时的世界快照() -> None:
+    runtime = _runtime_with_choice("check_in")
+    reporter = _OutcomeReporter()
+    runtime._control = cast("ControlPort", cast("object", reporter))
+    turn = TurnContext(sent=True, origin="proactive")
+    runtime._bind_turn(turn)
+
+    # 回合中途推演更新成另一个建议，不应改变这一回合的归因
+    runtime._world = WorldInference.model_validate(
+        {
+            "inference_id": "i7",
+            "generated_at": datetime.now(UTC),
+            "snapshot": "x",
+            "hypotheses": [{"statement": "y", "confidence": 0.9, "basis": "z"}],
+            "action_choice": {"action": "notify"},
+        }
+    )
+    await runtime._report_world_outcome(turn)
+
+    assert reporter.reports[0].inference_id == "i5"
+    assert reporter.reports[0].action == "check_in"
+
+
+async def test_观察类建议不回写世界行动() -> None:
+    runtime = _runtime_with_choice("observe")
+    reporter = _OutcomeReporter()
+    runtime._control = cast("ControlPort", cast("object", reporter))
+    turn = TurnContext(sent=True, origin="proactive")
+    runtime._bind_turn(turn)
+
+    await runtime._report_world_outcome(turn)
+
+    assert reporter.reports == []
+
+
+async def test_过期建议不绑定也不回写() -> None:
+    runtime = runtime_with_world(
+        WorldInference.model_validate(
+            {
+                "inference_id": "i8",
+                "generated_at": NOW,
+                "snapshot": "x",
+                "hypotheses": [{"statement": "y", "confidence": 0.9, "basis": "z"}],
+                "action_choice": {"action": "check_in"},
+            }
+        )
+    )
+    reporter = _OutcomeReporter()
+    runtime._control = cast("ControlPort", cast("object", reporter))
+    turn = TurnContext(sent=True, origin="proactive")
+
+    runtime._bind_turn(turn)
+    await runtime._report_world_outcome(turn)
+
+    assert turn.world_inference_id == ""
+    assert reporter.reports == []
+
+
+async def test_用户回合与未发送不回写世界行动() -> None:
+    runtime = _runtime_with_choice("notify")
+    reporter = _OutcomeReporter()
+    runtime._control = cast("ControlPort", cast("object", reporter))
+
+    await runtime._report_world_outcome(TurnContext(sent=True, origin="user"))
+    await runtime._report_world_outcome(TurnContext(sent=False, origin="proactive"))
+
+    assert reporter.reports == []
+
+
+async def test_门控建议不被回写() -> None:
+    runtime = runtime_with_world(
+        WorldInference.model_validate(
+            {
+                "inference_id": "i6",
+                "generated_at": datetime.now(UTC),
+                "snapshot": "x",
+                "hypotheses": [{"statement": "y", "confidence": 0.9, "basis": "z"}],
+                "action_choice": {"action": "observe", "gated": True},
+            }
+        )
+    )
+    reporter = _OutcomeReporter()
+    runtime._control = cast("ControlPort", cast("object", reporter))
+
+    await runtime._report_world_outcome(TurnContext(sent=True, origin="proactive"))
+
+    assert reporter.reports == []
 
 
 async def test_说话节流不拦做事(tmp_path: Path) -> None:

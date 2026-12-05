@@ -26,6 +26,7 @@ from agent.cosmos.contracts import (
     TaskHandle,
     TerminalMessage,
     WorldInference,
+    WorldOutcomeReport,
 )
 from agent.cosmos.services.control import ControlService
 
@@ -86,6 +87,8 @@ class ControlPort(Protocol):
     async def refresh_world(self) -> WorldInference | None: ...
 
     async def set_aliya_context(self, ctx: AliyaContext) -> None: ...
+
+    async def report_world_outcome(self, report: WorldOutcomeReport) -> None: ...
 
     async def deliver(self, text: str, *, session_id: str, kind: MessageKind = "chat") -> None: ...
 
@@ -182,6 +185,9 @@ class InProcessControl:
 
     async def set_aliya_context(self, ctx: AliyaContext) -> None:
         await self._control.set_aliya_context(ctx)
+
+    async def report_world_outcome(self, report: WorldOutcomeReport) -> None:
+        _ = await self._control.report_world_outcome(report.model_dump(mode="json"))
 
     async def deliver(self, text: str, *, session_id: str, kind: MessageKind = "chat") -> None:
         await self._control.deliver(text, session_id=session_id, kind=kind)

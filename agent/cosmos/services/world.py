@@ -20,9 +20,10 @@ import asyncio
 import hashlib
 import json
 import math
+import threading
 from collections import deque
 from collections.abc import Callable, Coroutine
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar, cast, override
 
@@ -49,14 +50,17 @@ from agent.cosmos.contracts import (
     WorldInferenceDigest,
     WorldInferenceEvent,
     WorldInput,
+    WorldOutcomeReport,
 )
 from agent.cosmos.contracts.ship import ShipGraph, load_ship
 from agent.cosmos.services.presence import PresenceService
 from agent.cosmos.services.registry import AgentRegistryService
 from agent.cosmos.services.runtime import AgentRuntimeService
-from agent.cosmos.services.world_policy import WorldActionSelector
+from agent.cosmos.services.world_policy import WorldActionSelector, load_action_utilities
 from agent.cosmos.services.world_trigger import TriggerKind, TriggerScore, WorldTriggerPolicy
 from agent.cosmos.transport import BusService, WorldReasoningPort
+from agent.cosmos.world.ledger import StateDelta, WorldStateLedger
+from agent.cosmos.world.predictor import PredictionReliability
 from agent.cosmos.world.reasoning import LLMWorldReasoningPort
 from core.config import AgentSettings, AgentWorldSettings
 from core.llm import LLMService
@@ -92,6 +96,26 @@ CACHE_SIZE = 32
 
 #: 静默巡检周期：秒级精度足够，避免每个阈值都挂一个定时器
 SILENCE_TICK_SECONDS = 60.0
+
+#: 侵入性行动：置信度不足时必须降级为观察，不能拿猜测去打扰
+INTRUSIVE_ACTIONS: frozenset[str] = frozenset({"check_in", "offer_help", "notify", "act"})
+
+#: 预测误差分项权重：在线与回话最能反映「世界是否按预期走」
+SURPRISE_WEIGHTS: dict[str, float] = {
+    "online": 0.35,
+    "reply": 0.30,
+    "task": 0.20,
+    "link": 0.15,
+}
+
+#: 预测误差的可评估窗口：超过预测时域两倍就不再算「这一轮预测的错」
+SURPRISE_MIN_WINDOW_MINUTES = 10.0
+
+#: 好奇心触发的每小时滑动窗口
+CURIOSITY_WINDOW_SECONDS = 3600.0
+
+#: 校准报告回填的显著性下限：低于它会让几乎所有事件都触发推演
+MIN_CALIBRATED_SALIENCE = 0.2
 
 #: 证据权重的默认分配；mood 缺失时自然拉低置信度
 EVIDENCE_WEIGHTS: dict[str, float] = {
@@ -139,6 +163,7 @@ class WorldBridgeService(Service):
         self._selector: WorldActionSelector = WorldActionSelector(
             horizon=self._world.policy.horizon,
             discount=self._world.policy.discount,
+            utilities=load_action_utilities(self._world.policy.action_weights_path),
         )
 
         self._port: WorldReasoningPort | None = None
@@ -146,6 +171,21 @@ class WorldBridgeService(Service):
         self._degraded: bool = False
         self._belief: BeliefState | None = None
         self._revision: int = 0
+        #: 跨轮实体集合：用来发现「任务凭空消失」「她瞬移」这类世界不一致
+        self._ledger: WorldStateLedger = WorldStateLedger()
+        #: 按维度维护预测可靠度；长期不准的维度会退出 surprise
+        raw_predictor_path = self._world.calibration.predictor_path
+        self._predictor_path: Path = (
+            Path(raw_predictor_path)
+            if raw_predictor_path
+            else Path(config.cosmos.contract.state_dir) / "world_predictor.json"
+        )
+        self._predictor: PredictionReliability = PredictionReliability(
+            decay=self._world.calibration.predictor_decay,
+            min_reliability=self._world.calibration.predictor_min_reliability,
+            min_samples=self._world.calibration.predictor_min_samples,
+        )
+        self._predictor_dirty: bool = False
 
         self._aliya_context: AliyaContext | None = None
         #: 船图是只读事实；延迟到第一次需要时加载，world 关闭时不碰文件
@@ -178,6 +218,22 @@ class WorldBridgeService(Service):
         self._cache: dict[str, tuple[WorldInference, float]] = {}
         self._cache_order: deque[str] = deque()
         self._trace_path: Path = Path(config.cosmos.contract.state_dir) / "world_trace.jsonl"
+        #: 行动结果轨迹：sent / judged 两种记录，供离线归因
+        self._outcome_path: Path = Path(
+            config.cosmos.world.outcome.path
+            or (Path(config.cosmos.contract.state_dir) / "world_outcome.jsonl")
+        )
+        #: 已执行但尚未判定回应的行动
+        self._pending_outcomes: deque[WorldOutcomeReport] = deque(
+            maxlen=config.cosmos.world.outcome.max_pending
+        )
+        #: 结果文件可能被 record_outcome 与判定流程并发写，串行化追加
+        self._outcome_lock: threading.Lock = threading.Lock()
+
+        #: 上一轮选中的行动；写进轨迹用于「行动 → surprise」归因
+        self._last_action: str | None = None
+        #: 好奇心触发的滑动窗口时间戳
+        self._curiosity_calls: deque[float] = deque()
 
         self._active: bool = False
         self._tasks: set[asyncio.Task[object]] = set()
@@ -239,12 +295,26 @@ class WorldBridgeService(Service):
                     **fields,
                 )
         self._active = True
+        # 结果文件可能到 2MB，放到线程里读；赋值回主线程，避免与 record_outcome 竞争
+        restored = await asyncio.to_thread(self._read_pending_outcomes)
+        if restored:
+            self._pending_outcomes = restored
+            self.log.info("已恢复待判定的世界行动", 数量=len(restored))
+        # 可靠度在线程里恢复；阈值始终以本次配置为准，旧文件不能覆盖
+        restored_predictor = await asyncio.to_thread(
+            PredictionReliability.from_path, self._predictor_path
+        )
+        restored_predictor.decay = self._predictor.decay
+        restored_predictor.min_reliability = self._predictor.min_reliability
+        restored_predictor.min_samples = self._predictor.min_samples
+        self._predictor = restored_predictor
         try:
             self._trace_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             self.log.warning("推演轨迹目录创建失败", 原因=str(exc))
         self._spawn(self._tick_loop())
         self._spawn(self._silence_loop())
+        self._spawn(self._curiosity_loop())
         self._spawn(self._consume_events())
 
     @override
@@ -261,6 +331,7 @@ class WorldBridgeService(Service):
         if tasks:
             _ = await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
+        await self._persist_predictor()
 
     def _apply_calibration_report(self) -> None:
         """读取离线校准报告，回填温度与显著性阈值。
@@ -296,7 +367,7 @@ class WorldBridgeService(Service):
         if (
             isinstance(min_salience, (int, float))
             and not isinstance(min_salience, bool)
-            and 0 <= float(min_salience) <= 1
+            and MIN_CALIBRATED_SALIENCE <= float(min_salience) <= 1
         ):
             self._world.triggers.min_salience = float(min_salience)
             applied.append(f"min_salience={min_salience}")
@@ -308,6 +379,132 @@ class WorldBridgeService(Service):
     async def set_aliya_context(self, ctx: AliyaContext | None) -> None:
         """只存不解读；None 表示清除。"""
         self._aliya_context = ctx
+
+    async def record_outcome(self, report: WorldOutcomeReport) -> None:
+        """记录一次已执行的行动；是否得到回应由下一轮观测判定。
+
+        Aliya 只报「我执行了哪个建议」，不自报效果：自我评价会把
+        「发出去了」误当成「起作用了」，学出来的权重只会自我强化。
+        """
+        if not self._world.enabled or not self._world.outcome.enabled or not report.executed:
+            return
+        duplicate = any(
+            item.inference_id == report.inference_id
+            and item.action == report.action
+            and item.sent_at == report.sent_at
+            for item in self._pending_outcomes
+        )
+        if duplicate:
+            return
+        if len(self._pending_outcomes) >= self._world.outcome.max_pending:
+            # deque 会自动丢最旧的一条；至少让运维看到「样本正在失衡」。
+            self.log.warning(
+                "待判定行动已满，最旧记录将被挤出",
+                上限=self._world.outcome.max_pending,
+            )
+        self._pending_outcomes.append(report)
+        record: dict[str, object] = {
+            "schema_version": 1,
+            "kind": "sent",
+            "inference_id": report.inference_id,
+            "action": report.action,
+            "origin": report.origin,
+            "at": report.sent_at.isoformat(),
+        }
+        try:
+            await asyncio.to_thread(self._append_outcomes, [record])
+        except Exception as exc:
+            self.log.warning("行动结果写盘失败", 原因=str(exc))
+        self.log.info(
+            "世界行动已执行，等待回应判定",
+            行动=report.action,
+            来源=report.origin,
+            推演=report.inference_id,
+        )
+
+    def _restore_pending_outcomes(self) -> None:
+        """重启后恢复「已发送但未判定」的行动；测试与同步入口用。"""
+        pending = self._read_pending_outcomes()
+        if pending:
+            self._pending_outcomes = pending
+            self.log.info("已恢复待判定的世界行动", 数量=len(pending))
+
+    def _read_pending_outcomes(self) -> deque[WorldOutcomeReport]:
+        """从结果文件重建待判定队列；纯读，不修改实例。
+
+        pending 只在内存里，重启会让 JSONL 中的 sent 永远等不到 judged；
+        从最近两倍回应窗口内恢复，太旧的记录不再判定，避免拿今天的状态
+        去评价几天前的行动。
+        """
+        limit = self._world.outcome.max_pending
+        path = self._outcome_path
+        window = self._world.outcome.reply_window_minutes * 60
+        now = self._clock.now()
+        sent: dict[tuple[str, str, str], str] = {}
+        # judged 的 at 是判定时间，和 sent 的发送时间不同；只能按前两项配对
+        judged: set[tuple[str, str]] = set()
+        lines: list[str] = []
+        # 轮转后的 .1 里可能有刚发送、还没判定的记录，重启时一起读
+        for candidate in (path.with_name(f"{path.name}.1"), path):
+            if not candidate.exists():
+                continue
+            try:
+                lines.extend(candidate.read_text(encoding="utf-8").splitlines())
+            except OSError as exc:
+                self.log.warning(
+                    "行动结果读取失败，跳过恢复",
+                    路径=str(candidate),
+                    原因=str(exc),
+                )
+        if not lines:
+            return deque(maxlen=limit)
+        for line in lines:
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                raw: object = cast("object", json.loads(text))
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(raw, dict):
+                continue
+            data = cast("dict[str, object]", raw)
+            key = (
+                str(data.get("inference_id", "")),
+                str(data.get("action", "")),
+                str(data.get("at", "")),
+            )
+            if data.get("kind") == "sent" and key[0]:
+                sent[key] = str(data.get("origin") or "proactive")
+            elif data.get("kind") == "judged":
+                judged.add((key[0], key[1]))
+        restored: list[WorldOutcomeReport] = []
+        for (inference_id, action, at), origin in sent.items():
+            if (inference_id, action) in judged:
+                continue
+            try:
+                sent_at = datetime.fromisoformat(at)
+            except ValueError:
+                continue
+            if sent_at.tzinfo is None:
+                sent_at = sent_at.replace(tzinfo=UTC)
+            if (now - sent_at).total_seconds() > window * 2:
+                continue
+            try:
+                restored.append(
+                    WorldOutcomeReport.model_validate(
+                        {
+                            "inference_id": inference_id,
+                            "action": action,
+                            "origin": origin,
+                            "sent_at": sent_at,
+                        }
+                    )
+                )
+            except ValueError:
+                continue
+        restored.sort(key=lambda item: item.sent_at)
+        return deque(restored[-limit:], maxlen=limit)
 
     def view(self) -> WorldInference | None:
         """缓存视图；过期或上次失败时标 `stale=True`。"""
@@ -352,12 +549,20 @@ class WorldBridgeService(Service):
         allow_reuse = reuse or not force
         try:
             input_payload = self._assemble()
+            # 每轮都推进账本：即使端口随后失败，世界变化也已被记录，
+            # 下一轮不会把「失败期间消失的实体」误判成一次性丢失。
+            state_delta = self._ledger.observe(input_payload)
+            # 推演前先结算上一批行动：这一轮观测正好用来判断「有没有被回应」。
+            await self._judge_and_flush(input_payload)
             fingerprint = _fingerprint(input_payload)
 
             if allow_reuse:
                 cached = self._cache_get(fingerprint)
                 if cached is not None:
-                    self._inference = cached
+                    # 同指纹的旧结论不能把 revision/generated_at 回退，否则下一轮
+                    # 预测对账会以更老的实例为基准，年龄变大后直接跳过误差计算。
+                    if self._inference is None or cached.revision >= self._inference.revision:
+                        self._inference = cached
                     # 命中缓存说明输入没变、结论仍可用；上次调用的失败不再影响新鲜度。
                     # 失败计数与退避不清：缓存命中不代表端点已经恢复。
                     self._degraded = False
@@ -376,7 +581,7 @@ class WorldBridgeService(Service):
                 self._on_failure(ValueError("返回结构非法"))
                 return self.view()
 
-            enriched = self._enrich(inference, input_payload)
+            enriched = self._enrich(inference, input_payload, state_delta)
             enriched = enriched.model_copy(
                 update={"revision": self._next_revision(), "stale": False}
             )
@@ -400,40 +605,46 @@ class WorldBridgeService(Service):
                 self._dirty = False
                 dirty_features = self._dirty_features
                 self._dirty_features = None
-                self._spawn(
-                    self.refresh(
-                        force=True,
-                        trigger=self._dirty_trigger,
-                        salience=self._last_salience,
-                        features=dirty_features,
-                        reuse=True,
+                # stop() 取消任务时 finally 仍会走到这里：不能再派生孤儿任务
+                if self._active:
+                    self._spawn(
+                        self.refresh(
+                            force=True,
+                            trigger=self._dirty_trigger,
+                            salience=self._last_salience,
+                            features=dirty_features,
+                            reuse=True,
+                        )
                     )
-                )
 
     # ---------- 内部：触发门控 ----------
 
-    async def on_event(self, kind: TriggerKind, payload: dict[str, object] | None = None) -> None:
-        """事件入口：打分、去重、窗口合并，再决定是否推演。"""
+    async def on_event(self, kind: TriggerKind, payload: dict[str, object] | None = None) -> bool:
+        """事件入口：打分、去重、窗口合并，再决定是否推演。
+
+        返回本次是否真正发起了一次推演；被门控/合并/退避吞掉时返回 False，
+        好奇心预算只对真正发起的推演计费。
+        """
         if not self._active:
-            return
+            return False
         score = self._policy.score(kind, payload)
         if score is None:
-            return
+            return False
         if self._is_duplicate(kind, score, payload):
-            return
+            return False
         features = self._policy.features(kind, payload)
         if self._running:
             self._dirty = True
             self._dirty_trigger = kind
             self._dirty_features = features
-            return
+            return False
         if self._in_backoff():
-            return
+            return False
 
         remaining = self._window_remaining(score.salience)
         if remaining > 0:
             self._schedule_pending(kind, score.salience, remaining, features)
-            return
+            return False
         _ = await self.refresh(
             force=True,
             trigger=kind,
@@ -441,6 +652,7 @@ class WorldBridgeService(Service):
             features=features,
             reuse=True,
         )
+        return True
 
     def _is_duplicate(
         self,
@@ -577,8 +789,17 @@ class WorldBridgeService(Service):
             age_seconds=0.0,
             trigger=trigger,
         )
+        previous_action = self._last_action
         _ = await self._bus.events.publish("world.inference", event)
-        await self._trace(inference, trigger, fingerprint, salience or 0.0, features or {})
+        await self._trace(
+            inference,
+            trigger,
+            fingerprint,
+            salience or 0.0,
+            features or {},
+            previous_action=previous_action,
+        )
+        self._last_action = inference.action_choice.action if inference.action_choice else None
 
     # ---------- 内部：校验、校准与信念 ----------
 
@@ -641,8 +862,17 @@ class WorldBridgeService(Service):
             }
         )
 
-    def _enrich(self, inference: WorldInference, payload: WorldInput) -> WorldInference:
-        """合成校准后的置信度、紧迫度、可打扰度与信念更新。"""
+    def _enrich(
+        self,
+        inference: WorldInference,
+        payload: WorldInput,
+        state_delta: StateDelta | None = None,
+    ) -> WorldInference:
+        """合成校准后的置信度、紧迫度、可打扰度与信念更新。
+
+        `state_delta` 由 `refresh` 在调用端口前算好；直接调用时退回现算，
+        保证单测与外部调用仍可用。
+        """
         breakdown = self._confidence_breakdown(inference, payload)
         model = breakdown["model"]
         evidence = sum(EVIDENCE_WEIGHTS[key] * breakdown[key] for key in EVIDENCE_WEIGHTS) / sum(
@@ -652,11 +882,27 @@ class WorldBridgeService(Service):
         raw = calibration.model_weight * model + calibration.evidence_weight * evidence
         confidence = _temperature_scale(raw, calibration.temperature)
 
+        # 世界一致性：实体凭空消失或瞬移时，结论再漂亮也要打折。
+        state_delta = state_delta if state_delta is not None else self._ledger.observe(payload)
+        consistency = state_delta.consistency
+        confidence = max(0.0, min(1.0, confidence * (0.7 + 0.3 * consistency)))
+
         urgency = self._urgency(payload)
         interruptibility = self._interruptibility(payload)
         expected = confidence * urgency * interruptibility
 
-        belief, delta, error = self._update_belief(inference, payload, confidence)
+        belief, delta, belief_error = self._update_belief(inference, payload, confidence)
+        # 世界对不上时抬高不确定性：EFE 会把候选推向观察/确认，而不是行动。
+        if belief is not None and consistency < 1.0:
+            belief = belief.model_copy(
+                update={"uncertainty": min(1.0, belief.uncertainty + (1.0 - consistency) * 0.3)}
+            )
+            # 写回基线：下一轮更新与好奇心判断都要看到这次「世界对不上」。
+            self._belief = belief
+        # 世界模型闭环：先看上一轮说会发生什么，再和这一轮的观测对账。
+        # 有显式预测就用多维 surprise；没有时退回信念的在线预测误差，保持旧行为。
+        surprise, surprise_breakdown = self._prediction_surprise(payload)
+        error = surprise if surprise is not None else belief_error
         windows = [
             window.model_copy(
                 update={
@@ -674,10 +920,17 @@ class WorldBridgeService(Service):
             confidence,
             urgency,
             interruptibility,
+            horizon=self._effective_horizon(belief),
         )
-        # 把窗口上的目的地带到选择结果，Aliya 侧才不用再猜窗口文本
+        choice = self._gate_choice(choice, confidence)
+        # 把窗口上的目的地带到选择结果，Aliya 侧才不用再猜窗口文本；
+        # 被门控降级为观察时不再指向任何舱室，避免她按猜测的结论移动。
         choice = choice.model_copy(
-            update={"target": _target_for_window(inference.action_windows, choice)}
+            update={
+                "target": (
+                    None if choice.gated else _target_for_window(inference.action_windows, choice)
+                )
+            }
         )
         return inference.model_copy(
             update={
@@ -686,10 +939,15 @@ class WorldBridgeService(Service):
                     **breakdown,
                     "evidence": evidence,
                     "raw": raw,
+                    "consistency": consistency,
                 },
                 "belief": belief,
                 "belief_delta": delta,
                 "prediction_error": error,
+                "prediction_breakdown": surprise_breakdown,
+                "prediction_reliability": self._predictor.snapshot(),
+                "state_consistency": consistency,
+                "dropped_entities": list(state_delta.unexplained),
                 "urgency": urgency,
                 "interruptibility": interruptibility,
                 "expected_value": expected,
@@ -799,6 +1057,232 @@ class WorldBridgeService(Service):
         error = abs(old.online_prob - observed_online) if old.evidence_count > 0 else None
         self._belief = belief
         return belief, delta, error
+
+    def _prediction_surprise(self, payload: WorldInput) -> tuple[float | None, dict[str, float]]:
+        """把上一轮的预测与本轮观测对账，返回加权 surprise 与分项误差。
+
+        「先说会发生什么，再看有没有发生」是世界模型可被证伪的前提。
+        只比较 online_prob 一个维度不足以判断结论是否成立，所以拆成在线、
+        回话、任务、链路四项：有观测的维度才计分，缺失维度直接跳过。
+        """
+        previous = self._inference
+        if previous is None or previous.prediction is None:
+            return None, {}
+        age_minutes = (payload.generated_at - previous.generated_at).total_seconds() / 60
+        window = max(
+            previous.prediction.horizon_minutes * 2,
+            SURPRISE_MIN_WINDOW_MINUTES,
+        )
+        # 隔得太久，观测变化不能归因于上一轮预测；宁可不算，也不要制造假误差
+        if age_minutes < 0 or age_minutes > window:
+            return None, {}
+
+        prediction = previous.prediction
+        presence = payload.presence
+        errors: dict[str, float] = {}
+        if (
+            prediction.online_prob is not None
+            and presence is not None
+            and presence.online_state != "unknown"
+        ):
+            observed = {
+                "online": 1.0,
+                "busy": 0.6,
+                "away": 0.5,
+                "offline": 0.0,
+            }.get(presence.online_state, 0.5)
+            errors["online"] = abs(prediction.online_prob - observed)
+        if (
+            prediction.reply_prob is not None
+            and presence is not None
+            and payload.link.state == "up"
+        ):
+            # 不能用 15 分钟滚动计数：它包含预测之前就存在的消息。
+            # 与 `_judge_outcomes` 对齐，只看「预测之后有没有新的用户消息」。
+            last_user_seconds = payload.time.since_last_user_message_seconds
+            if last_user_seconds is not None:
+                last_user_at = payload.generated_at - timedelta(seconds=last_user_seconds)
+                observed = 1.0 if last_user_at > previous.generated_at else 0.0
+                errors["reply"] = abs(prediction.reply_prob - observed)
+        if prediction.task_done_prob is not None and payload.tasks.recent_outcomes:
+            # 取窗口内最近的一条结果；列表顺序不保证最新在前。
+            outcome = min(
+                payload.tasks.recent_outcomes,
+                key=lambda item: item.finished_minutes_ago,
+            )
+            # 只对「预测之后才结束」的结果算账：预测前就失败的任务不是这轮预测的错。
+            if outcome.finished_minutes_ago <= age_minutes + 1:
+                observed = 1.0 if outcome.status in {"ok", "partial"} else 0.0
+                errors["task"] = abs(prediction.task_done_prob - observed)
+        if prediction.link_stable_prob is not None:
+            observed = {"up": 1.0, "unstable": 0.5, "down": 0.0}[payload.link.state]
+            errors["link"] = abs(prediction.link_stable_prob - observed)
+
+        if not errors:
+            return None, {}
+        # 先用全部观测更新可靠度，再决定哪些维度还值得计分：
+        # 若用过滤后的样本更新，某个维度一旦变差就再也回不来。
+        self._predictor.update(errors)
+        self._predictor_dirty = True
+        usable = {name: value for name, value in errors.items() if self._predictor.usable(name)}
+        if not usable:
+            # 四个维度都被判定不可信：这一轮没有可用的 surprise，不硬凑一个。
+            return None, {}
+        weights = {
+            name: SURPRISE_WEIGHTS[name] * self._predictor.reliability(name) for name in usable
+        }
+        total_weight = sum(weights.values())
+        score = sum(usable[name] * weights[name] for name in usable) / total_weight
+        return round(score, 4), {name: round(value, 4) for name, value in usable.items()}
+
+    async def _persist_predictor(self) -> None:
+        """在主线程取快照，再交给线程写盘，避免与 update() 并发改 dict。"""
+        if not self._predictor_dirty:
+            return
+        try:
+            await asyncio.to_thread(self._predictor.save, self._predictor_path)
+        except Exception as exc:
+            # 落盘失败不能拖死定时对账；保持 dirty，下个周期重试
+            self.log.warning("预测可靠度写盘失败", 原因=str(exc))
+            return
+        self._predictor_dirty = False
+
+    def _gate_choice(self, choice: ActionChoice, confidence: float) -> ActionChoice:
+        """选择性前瞻：整体置信不足时，不把侵入性行动递给 Aliya。
+
+        研究上这叫「屏蔽低置信前瞻」：模型自己都没把握，让它去打断用户
+        只会把误差放大成打扰。降级后仍保留观察意图，信息还能继续积累。
+        """
+        threshold = self._world.calibration.min_action_confidence
+        if choice.gated or choice.action not in INTRUSIVE_ACTIONS or confidence >= threshold:
+            return choice
+        return choice.model_copy(
+            update={
+                "action": "observe",
+                "target": None,
+                "gated": True,
+                "rationale": (
+                    f"{choice.rationale}；置信度 {confidence:.2f} 低于 {threshold:.2f}，先观察"
+                ),
+            }
+        )
+
+    async def _judge_and_flush(self, payload: WorldInput) -> None:
+        """结算待定行动；写盘成功后才移出队列，失败留待下轮重试。"""
+        if not self._world.outcome.enabled or not self._pending_outcomes:
+            return
+        judged, settled = self._judge_outcomes(payload)
+        if not judged:
+            return
+        try:
+            await asyncio.to_thread(self._append_outcomes, judged)
+        except Exception as exc:
+            self.log.warning("行动结果写盘失败，保留待判定队列下轮重试", 原因=str(exc))
+            return
+        # 只移除这次判定掉的对象；写盘期间新上报的行动不能被一起删掉
+        self._pending_outcomes = deque(
+            (item for item in self._pending_outcomes if not any(item is done for done in settled)),
+            maxlen=self._world.outcome.max_pending,
+        )
+
+    def _judge_outcomes(
+        self, payload: WorldInput
+    ) -> tuple[list[dict[str, object]], tuple[WorldOutcomeReport, ...]]:
+        """用本轮观测判定待定行动，返回 (判定记录, 已判定报告)。
+
+        只看「用户最后一条消息是否晚于行动时间」，不分析消息内容：
+        参谋不经手原文，也不需要知道用户回了什么。
+        调用方写盘成功后才把「已判定报告」移出队列，失败可下轮重试。
+        """
+        window = self._world.outcome.reply_window_minutes * 60
+        last_user_seconds = payload.time.since_last_user_message_seconds
+        last_user_at = (
+            payload.generated_at - timedelta(seconds=last_user_seconds)
+            if last_user_seconds is not None
+            else None
+        )
+        judged: list[dict[str, object]] = []
+        settled: list[WorldOutcomeReport] = []
+        for report in tuple(self._pending_outcomes):
+            age = (payload.generated_at - report.sent_at).total_seconds()
+            if age < 0:
+                continue
+            replied: bool | None = None
+            latency: float | None = None
+            # 必须严格晚于行动时间：发消息前已有的用户活动不算回应
+            if last_user_at is not None and last_user_at > report.sent_at:
+                latency = max(0.0, (last_user_at - report.sent_at).total_seconds())
+                if latency <= window:
+                    replied = True
+                elif age >= window:
+                    # 用户在窗口外才回来：按配置算「没赶上」，不美化统计
+                    replied = False
+                    latency = float(window)
+            elif last_user_seconds is None:
+                if age < window * 2:
+                    # 拿不到用户消息时间：先等，不把「看不见」当成「没回应」
+                    continue
+                # 超过两倍窗口仍拿不到：记为无法判定，归因时不计入分母
+                judged.append(
+                    {
+                        "schema_version": 1,
+                        "kind": "judged",
+                        "inference_id": report.inference_id,
+                        "action": report.action,
+                        "origin": report.origin,
+                        "replied": None,
+                        "latency_seconds": None,
+                        "reason": "signal_unavailable",
+                        "at": payload.generated_at.isoformat(),
+                    }
+                )
+                settled.append(report)
+                continue
+            elif age >= window:
+                replied = False
+                latency = float(window)
+            if replied is None:
+                continue
+            judged.append(
+                {
+                    "schema_version": 1,
+                    "kind": "judged",
+                    "inference_id": report.inference_id,
+                    "action": report.action,
+                    "origin": report.origin,
+                    "replied": replied,
+                    "latency_seconds": round(latency, 1) if latency is not None else None,
+                    "at": payload.generated_at.isoformat(),
+                }
+            )
+            settled.append(report)
+        return judged, tuple(settled)
+
+    def _append_outcomes(self, records: list[dict[str, object]]) -> None:
+        if not records:
+            return
+        with self._outcome_lock:
+            path = self._outcome_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            max_bytes = self._world.outcome.max_bytes
+            if max_bytes and path.exists() and path.stat().st_size >= max_bytes:
+                _ = path.replace(path.with_name(f"{path.name}.1"))
+            with path.open("a", encoding="utf-8") as handle:
+                for record in records:
+                    _ = handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def _effective_horizon(self, belief: BeliefState | None) -> int:
+        """按不确定性扩展前瞻深度：看不清时多看一步，稳定时不浪费计算。
+
+        对应「自适应前瞻」：固定时域在复杂阶段要么看太浅、要么白算；
+        这里以 `policy.horizon` 为下限、`max_horizon` 为上限做线性扩展。
+        """
+        config = self._world.policy
+        if not config.adaptive:
+            return config.horizon
+        uncertainty = belief.uncertainty if belief is not None else 0.5
+        span = max(0, config.max_horizon - config.horizon)
+        return min(config.max_horizon, config.horizon + round(span * uncertainty))
 
     # ---------- 内部：组装输入 ----------
 
@@ -938,10 +1422,11 @@ class WorldBridgeService(Service):
                 )
 
         outcomes: list[OutcomeSignal] = []
-        for result, finished_at, elapsed in self._runtime.recent_results(limit=5):
+        for result, finished_at, elapsed, label in self._runtime.recent_results(limit=5):
             outcomes.append(
                 OutcomeSignal(
                     status=result.status,
+                    label=label,
                     finished_minutes_ago=max(0, int((now - finished_at).total_seconds() / 60)),
                     elapsed_seconds=elapsed,
                 )
@@ -994,6 +1479,7 @@ class WorldBridgeService(Service):
             snapshot=self._inference.snapshot,
             confidence=self._inference.confidence,
             signals_used=self._inference.signals_used,
+            prediction=self._inference.prediction,
         )
 
     def _anchors(self) -> list[str]:
@@ -1018,12 +1504,78 @@ class WorldBridgeService(Service):
         """定时兜底：绕过显著性门控，保证长时间无事件时仍有结论。"""
         while True:
             await asyncio.sleep(self._world.triggers.reconcile_seconds)
-            _ = await self.refresh(force=True, trigger="tick", salience=0.2)
+            try:
+                _ = await self.refresh(force=True, trigger="tick", salience=0.2)
+                # 可靠度不需要每轮落盘：跟着定时对账一起保存，重启最多丢 10 分钟
+                await self._persist_predictor()
+            except Exception as exc:
+                # 单轮失败不能让整条定时链路永久停摆
+                self.log.warning(
+                    "定时对账失败，下一周期重试",
+                    错误类型=type(exc).__name__,
+                    错误消息=str(exc),
+                )
 
     async def _silence_loop(self) -> None:
         while True:
             await asyncio.sleep(SILENCE_TICK_SECONDS)
-            await self._check_silence()
+            try:
+                await self._check_silence()
+            except Exception as exc:
+                # 单次巡检失败不能让静默检测永久停摆
+                self.log.warning(
+                    "静默巡检失败，下一周期重试",
+                    错误类型=type(exc).__name__,
+                    错误消息=str(exc),
+                )
+
+    async def _curiosity_loop(self) -> None:
+        """不确定性高且久无观测时，主动补一次推演（认识性行动）。"""
+        settings = self._world.curiosity
+        if not settings.enabled:
+            return
+        while True:
+            await asyncio.sleep(float(settings.interval_seconds))
+            try:
+                await self._check_curiosity()
+            except Exception as exc:
+                # 好奇心链路的异常不能中止整个循环
+                self.log.warning(
+                    "好奇心推演失败，下一周期重试",
+                    错误类型=type(exc).__name__,
+                    错误消息=str(exc),
+                )
+
+    async def _check_curiosity(self) -> None:
+        """只在「不确定 + 没新事件」时补推演，且受每小时预算约束。
+
+        这不是固定轮询：没有不确定性就没有好奇心；有外部事件时也不需要
+        它来叫醒。指纹缓存会接住「其实什么都没变」的情况，不白花模型调用。
+        """
+        settings = self._world.curiosity
+        if not self._active or self._running or self._in_backoff():
+            return
+        belief = self._belief
+        if belief is None or belief.uncertainty < settings.uncertainty_threshold:
+            return
+        now = asyncio.get_running_loop().time()
+        while self._curiosity_calls and now - self._curiosity_calls[0] >= CURIOSITY_WINDOW_SECONDS:
+            _ = self._curiosity_calls.popleft()
+        if len(self._curiosity_calls) >= settings.max_per_hour:
+            return
+        triggered = await self.on_event(
+            "curiosity",
+            {"uncertainty": belief.uncertainty, "entity": "curiosity"},
+        )
+        if not triggered:
+            # 被去重/合并窗口吞掉的那次不算配额，下次仍可尝试
+            return
+        self._curiosity_calls.append(now)
+        self.log.info(
+            "好奇心触发：主动补一次推演",
+            不确定性=round(belief.uncertainty, 3),
+            阈值=settings.uncertainty_threshold,
+        )
 
     async def _check_silence(self) -> None:
         """静默跨越阈值时补一次推演（30 / 120 / 360 分钟）。"""
@@ -1042,7 +1594,7 @@ class WorldBridgeService(Service):
         )
         if crossed > self._last_silence_threshold:
             self._last_silence_threshold = crossed
-            await self.on_event("silence", {"minutes": crossed, "entity": "silence"})
+            _ = await self.on_event("silence", {"minutes": crossed, "entity": "silence"})
 
     async def _consume_events(self) -> None:
         topics = [
@@ -1052,25 +1604,36 @@ class WorldBridgeService(Service):
             "user.active",
         ]
         async for event in self._bus.events.subscribe(topics):
-            if event.topic == "presence.changed":
-                await self._on_presence_event(event.payload)
-            elif event.topic == "dispatch.finished":
-                if not self._world.triggers.dispatch_finished:
-                    continue
-                status = _payload_get(event.payload, "outcome", "status")
-                await self.on_event(
-                    "dispatch",
-                    {"status": str(status or "ok"), "entity": "dispatch"},
+            try:
+                if event.topic == "presence.changed":
+                    await self._on_presence_event(event.payload)
+                elif event.topic == "dispatch.finished":
+                    if not self._world.triggers.dispatch_finished:
+                        continue
+                    status = _payload_get(event.payload, "outcome", "status")
+                    _ = await self.on_event(
+                        "dispatch",
+                        {"status": str(status or "ok"), "entity": "dispatch"},
+                    )
+                elif event.topic == "link.state.changed":
+                    state = _payload_get(event.payload, "state")
+                    if isinstance(state, str):
+                        _ = await self.on_event("link", {"state": state, "entity": "link"})
+                elif event.topic == "user.active":
+                    self._last_silence_threshold = 0
+                    if self._world.triggers.user_message:
+                        session = _payload_get(event.payload, "session_id")
+                        _ = await self.on_event(
+                            "user_message", {"entity": str(session or "")}
+                        )
+            except Exception as exc:
+                # 单个事件处理失败不应终止整个订阅循环
+                self.log.warning(
+                    "世界事件处理失败，继续消费后续事件",
+                    主题=event.topic,
+                    错误类型=type(exc).__name__,
+                    错误消息=str(exc),
                 )
-            elif event.topic == "link.state.changed":
-                state = _payload_get(event.payload, "state")
-                if isinstance(state, str):
-                    await self.on_event("link", {"state": state, "entity": "link"})
-            elif event.topic == "user.active":
-                self._last_silence_threshold = 0
-                if self._world.triggers.user_message:
-                    session = _payload_get(event.payload, "session_id")
-                    await self.on_event("user_message", {"entity": str(session or "")})
 
     async def _on_presence_event(self, payload: dict[str, object]) -> None:
         changed = payload.get("changed")
@@ -1086,7 +1649,7 @@ class WorldBridgeService(Service):
             and online != self._last_online
         ):
             self._last_online = online
-            await self.on_event("presence", {"state": online, "entity": "online"})
+            _ = await self.on_event("presence", {"state": online, "entity": "online"})
 
         valence = _payload_get(payload, "snapshot", "fields", "mood", "valence")
         if "mood" in changed_fields and isinstance(valence, (int, float)):
@@ -1094,7 +1657,9 @@ class WorldBridgeService(Service):
             previous = self._last_mood_valence
             self._last_mood_valence = current
             if previous is not None:
-                await self.on_event("mood", {"delta": current - previous, "entity": "mood"})
+                _ = await self.on_event(
+                    "mood", {"delta": current - previous, "entity": "mood"}
+                )
 
     # ---------- 内部：轨迹 ----------
 
@@ -1105,6 +1670,8 @@ class WorldBridgeService(Service):
         fingerprint: str,
         salience: float,
         features: dict[str, float],
+        *,
+        previous_action: str | None = None,
     ) -> None:
         if not self._world.trace_enabled:
             return
@@ -1174,6 +1741,17 @@ class WorldBridgeService(Service):
             "hypotheses": hypotheses,
             "action_windows": windows,
             "action_choice": choice,
+            "prediction": (
+                inference.prediction.model_dump(mode="json")
+                if inference.prediction is not None
+                else None
+            ),
+            "prediction_breakdown": inference.prediction_breakdown,
+            "prediction_reliability": inference.prediction_reliability,
+            "state_consistency": inference.state_consistency,
+            "dropped_entities": inference.dropped_entities,
+            "action_gated": bool(inference.action_choice and inference.action_choice.gated),
+            "previous_action": previous_action,
         }
         try:
             await asyncio.to_thread(self._append_trace, payload)

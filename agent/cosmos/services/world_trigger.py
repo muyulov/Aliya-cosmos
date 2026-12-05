@@ -17,9 +17,17 @@ from agent.cosmos.world.classifier import TriggerClassifier, event_features
 from core.config import AgentWorldSettings
 from core.logger import log
 
-#: 触发来源
+#: 触发来源；`curiosity` 是唯一由内部不确定性主动发起的触发
 type TriggerKind = Literal[
-    "tick", "presence", "dispatch", "silence", "manual", "user_message", "mood", "link"
+    "tick",
+    "presence",
+    "dispatch",
+    "silence",
+    "manual",
+    "user_message",
+    "mood",
+    "link",
+    "curiosity",
 ]
 
 
@@ -69,6 +77,16 @@ class WorldTriggerPolicy:
             if raw_tick is None or raw_tick.salience < self._settings.triggers.min_salience:
                 return None
             return raw_tick
+        if kind == "curiosity":
+            # 好奇心触发由运行时的不确定性驱动，不走离线分类器：
+            # 旧权重没有这一类样本，让它接管只会把自主探索压成沉默。
+            raw_curiosity = self._raw("curiosity", payload or {})
+            if (
+                raw_curiosity is None
+                or raw_curiosity.salience < self._settings.triggers.min_salience
+            ):
+                return None
+            return raw_curiosity
         if self._classifier is not None and not self._classifier.degenerate:
             probability = self._classifier.probability(self.features(kind, payload))
             if probability < self._settings.triggers.min_salience:
@@ -144,6 +162,14 @@ class WorldTriggerPolicy:
             return TriggerScore(min(1.0, 0.6 + abs(delta)), f"情绪变化 {delta:.2f}")
         if kind == "tick":
             return TriggerScore(0.2, "定时对账")
+        if kind == "curiosity":
+            uncertainty = _as_float(payload.get("uncertainty"))
+            # 低不确定性要落在 min_salience 之下（0.25 < 0.35），
+            # 否则「好奇」会退化成无条件轮询；0.9 时约 0.79，接近必然触发。
+            return TriggerScore(
+                min(1.0, 0.25 + 0.6 * uncertainty),
+                f"不确定性 {uncertainty:.2f}，主动补一次观察",
+            )
         return None  # pyright: ignore[reportUnreachable]
 
 

@@ -165,18 +165,41 @@ agent:
         # 由 `python -m agent.cosmos.world.calibration --model-out ...` 产出。
         # 文件缺失、损坏或训练样本单一类别时自动退回规则，不阻断启动。
         model_path: null
+      # 好奇心触发：不确定性高且久无观测时主动补一次推演（认识性行动）。
+      curiosity:
+        enabled: true # false 时只响应外部事件与定时对账
+        interval_seconds: 900 # 两次好奇心推演的最小间隔（秒，>=60）
+        uncertainty_threshold: 0.55 # 信念不确定性达到该值才补推演（0~1）
+        max_per_hour: 4 # 每小时最多几次（>=0）；0 表示不主动补
+      # 行动结果回写：Aliya 只报「执行了哪个建议」，是否被回应由 cosmos 判定。
+      outcome:
+        enabled: true # false 时不接收回写、不判定回应
+        reply_window_minutes: 30 # 超过这个时间没有用户消息就算未回应（>=1）
+        max_pending: 32 # 同时在等回应的行动上限（>=1），超出丢最旧
+        path: null # 结果 JSONL 路径；null 表示 state_dir/world_outcome.jsonl
+        max_bytes: 2000000 # 达到该字节数后轮转为 .1；0 关闭轮转
       belief:
         enabled: true # false 时每轮从零推断，只保留结果快照
         observation_weight: 0.6 # 0=完全信旧信念，1=完全信本轮观测
       policy:
-        horizon: 2 # 两步前瞻；当前实现最多 3 步
+        horizon: 2 # 基础前瞻步数；当前实现最多 3 步
+        max_horizon: 3 # 自适应前瞻上限；不确定性越高越靠近它
+        adaptive: true # true 时按不确定性在 [horizon, max_horizon] 间扩展
         discount: 0.8 # 前瞻折扣；越小越短视
+        action_weights_path: null # 离线归因产出的行动权重；null = 使用手写先验
       calibration:
         temperature: 1.5 # >1 压低高置信，<1 抬高；抑制模型自报偏高
         model_weight: 0.45 # 与 evidence_weight 一起归一化，不是硬编码相加
         evidence_weight: 0.55 # 证据接地越好，校准后的置信度越高
         min_hypothesis_confidence: 0.2 # 低于该值的假设不进入 Aliya 决策
+        min_action_confidence: 0.45 # 整体置信度低于该值时，侵入性行动降级为观察（选择性前瞻）
         report_path: data/state/world_calibration.json # 存在且字段合法时，启动期用报告值覆盖本进程的 temperature / min_salience（不写回 YAML）
+        # 在线预测可靠度：按维度累积误差，长期不准的维度退出 surprise。
+        predictor_path: null # null = state_dir/world_predictor.json
+        predictor_decay: 0.8 # EWMA 衰减；越大越只看近期
+        predictor_min_reliability: 0.7 # 低于该可靠度的维度不再计分；0.7 ≈ 误差 0.43
+        predictor_min_samples: 5 # 样本达到该数后才允许屏蔽
+        rules_path: data/state/world_rules.json # 离线提炼的证据规则；文件不存在时不注入
       trace_enabled: true # 关闭后不写轨迹，离线校准/回放不可用
       trace_max_bytes: 5000000 # world_trace.jsonl 达到此字节数后轮转为 .1；0 关闭轮转
 

@@ -277,14 +277,38 @@ agent:
         low_salience_window_seconds: 300 # 低显著事件的最长合并窗口（秒，>=0）；0.35~0.8 之间线性插值
         reconcile_seconds: 600 # 定时对账周期（秒，>0），只兜底不承担主触发
         model_path: null # 校准后可指向 data/state/world_trigger_model.json；缺失/损坏自动退回规则打分
+      # 好奇心触发：不确定性高且久无观测时，主动补一次推演（认识性行动）。
+      # 有外部事件时不需要它；指纹缓存会接住「其实什么都没变」的情况。
+      curiosity:
+        enabled: true # false 时只响应外部事件与定时对账
+        interval_seconds: 900 # 两次好奇心推演的最小间隔（秒，>=60）
+        uncertainty_threshold: 0.55 # 信念不确定性达到该值才主动补推演（0~1）
+        max_per_hour: 4 # 每小时最多几次（>=0）；0 表示不主动补推演
+      # 行动结果回写：Aliya 只报「执行了哪个建议」，是否被回应由 cosmos 判定。
+      outcome:
+        enabled: true # false 时不接收回写、不判定回应
+        reply_window_minutes: 30 # 超过这个时间没有用户消息就算未回应（>=1）
+        max_pending: 32 # 同时在等回应的行动上限（>=1），超出丢最旧
+        path: null # 结果 JSONL 路径；null 表示 state_dir/world_outcome.jsonl
+        max_bytes: 2000000 # 达到该字节数后轮转为 .1（>=0）；0 关闭轮转
       calibration:
         # 离线校准报告存在且字段合法时，启动期用报告里的值覆盖本进程的
         # calibration.temperature（默认 1.5，骨架未列出）与 triggers.min_salience
         # （不写回 YAML）；报告缺失、结构非法或数值越界时保持配置原值。
         report_path: data/state/world_calibration.json
+        min_action_confidence: 0.45 # 整体置信度低于该值时，侵入性行动降级为观察（0~1）
+        # 在线预测可靠度：按维度累积误差，长期不准的维度退出 surprise。
+        predictor_path: null # null = state_dir/world_predictor.json
+        predictor_decay: 0.8 # EWMA 衰减（0.05~0.99）；越大越只看近期
+        predictor_min_reliability: 0.7 # 低于该可靠度的维度不再计分（0~1）；0.7 ≈ 误差 0.43
+        predictor_min_samples: 5 # 样本达到该数后才允许屏蔽（>=1）
+        rules_path: data/state/world_rules.json # 离线提炼的证据规则；文件不存在时不注入
       policy:
-        horizon: 2 # 前瞻步数，取值范围 1~3（当前实现最多 3 步）
+        horizon: 2 # 基础前瞻步数，取值范围 1~3（当前实现最多 3 步）
+        max_horizon: 3 # 自适应前瞻上限（1~3）；不确定性越高越靠近它
+        adaptive: true # true 时按信念不确定性在 [horizon, max_horizon] 间扩展
         discount: 0.8 # 前瞻折扣（0~1）；越小越短视
+        action_weights_path: null # 离线归因产出的行动权重；null = 使用手写先验
       belief:
         enabled: true # false 时每轮从零推断，只保留结果快照
         observation_weight: 0.6 # 新观测权重（0~1）：0=完全信旧信念，1=完全信本轮观测

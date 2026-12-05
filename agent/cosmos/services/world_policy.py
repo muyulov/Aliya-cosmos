@@ -17,7 +17,11 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
 
 from agent.cosmos.contracts import (
     ActionChoice,
@@ -27,6 +31,7 @@ from agent.cosmos.contracts import (
     PresenceSignal,
     WorldInference,
 )
+from core.logger import log
 
 #: 行动类型的实用权重。数值是手写先验，只用于相对排序，不是学习结果。
 ACTION_UTILITY: dict[ActionKind, float] = {
@@ -61,6 +66,13 @@ INTERRUPTION_COST: dict[ActionKind, float] = {
 #: 高侵入行动：离线/忙碌时加罚
 INTRUSIVE: frozenset[ActionKind] = frozenset({"check_in", "offer_help", "notify", "act"})
 
+#: 行动类型闭集；用于校验外部权重文件的 key，避免拼写错误静默生效。
+#: 与契约 `ActionKind` 保持一致；PEP 695 的 type alias 在运行时不暴露
+#: 成员，`get_args()` 拿不到，所以这里显式列出。
+ACTION_NAMES: frozenset[str] = frozenset(
+    {"wait", "observe", "check_in", "offer_help", "notify", "act"}
+)
+
 #: 同分时优先低打扰行动，避免 EFE 在小数误差下选到更冒进的行动。
 TIE_PRIORITY: dict[ActionKind, int] = {
     "wait": 0,
@@ -70,6 +82,36 @@ TIE_PRIORITY: dict[ActionKind, int] = {
     "notify": 4,
     "act": 5,
 }
+
+
+def load_action_utilities(path: str | Path | None) -> dict[ActionKind, float]:
+    """加载离线归因权重；缺失、损坏或字段非法时退回手写先验。
+
+    权重文件由 `agent.cosmos.world.outcomes` 产出。只接受闭集内的行动名与
+    `0..1` 的数值，未知 key 直接忽略，避免手改文件时静默改变排序。
+    """
+    base: dict[ActionKind, float] = dict(ACTION_UTILITY)
+    if not path:
+        return base
+    try:
+        raw: object = cast("object", json.loads(Path(path).read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError) as exc:
+        log.warning("行动权重读取失败，使用手写先验", 路径=str(path), 原因=str(exc))
+        return base
+    if not isinstance(raw, dict):
+        log.warning("行动权重结构非法，使用手写先验", 路径=str(path))
+        return base
+    utilities = cast("dict[str, object]", raw).get("utilities")
+    if not isinstance(utilities, dict):
+        log.warning("行动权重缺少 utilities，使用手写先验", 路径=str(path))
+        return base
+    for key, value in cast("dict[str, object]", utilities).items():
+        if key not in ACTION_NAMES:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        base[cast("ActionKind", key)] = max(0.0, min(1.0, float(value)))
+    return base
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,11 +124,21 @@ class _Candidate:
 class WorldActionSelector:
     """在候选行动上算有限时域 EFE，返回排序最高的一项。"""
 
-    def __init__(self, *, horizon: int = 2, discount: float = 0.8) -> None:
+    def __init__(
+        self,
+        *,
+        horizon: int = 2,
+        discount: float = 0.8,
+        utilities: Mapping[ActionKind, float] | None = None,
+    ) -> None:
         if horizon < 1:
             raise ValueError("horizon 至少为 1")
         self._horizon: int = horizon
         self._discount: float = max(0.0, min(1.0, discount))
+        self._utilities: dict[ActionKind, float] = dict(ACTION_UTILITY)
+        for key, value in (utilities or {}).items():
+            if key in ACTION_NAMES:
+                self._utilities[key] = max(0.0, min(1.0, float(value)))
 
     def select(
         self,
@@ -96,7 +148,11 @@ class WorldActionSelector:
         confidence: float,
         urgency: float,
         interruptibility: float,
+        *,
+        horizon: int | None = None,
     ) -> ActionChoice:
+        # 桥接层可以按不确定性传入动态深度；不传时保持构造时的固定深度。
+        depth = self._horizon if horizon is None else max(1, min(3, horizon))
         candidates = self._candidates(
             inference, belief, presence, confidence, urgency, interruptibility
         )
@@ -113,7 +169,7 @@ class WorldActionSelector:
                 confidence,
                 urgency,
                 interruptibility,
-                depth=self._horizon - 1,
+                depth=depth - 1,
             )
             total = max(-1.0, min(1.0, immediate + self._discount * lookahead))
             choice = ActionChoice(
@@ -181,7 +237,7 @@ class WorldActionSelector:
     ) -> tuple[float, float, float, float]:
         pragmatic = min(
             1.0,
-            candidate.expected_value * ACTION_UTILITY[candidate.action]
+            candidate.expected_value * self._utilities[candidate.action]
             + (confidence * 0.10 if candidate.action in {"offer_help", "act"} else 0.0),
         )
         epistemic = min(
@@ -308,4 +364,9 @@ def _clamp(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
-__all__ = ["ACTION_UTILITY", "WorldActionSelector"]
+__all__ = [
+    "ACTION_NAMES",
+    "ACTION_UTILITY",
+    "WorldActionSelector",
+    "load_action_utilities",
+]

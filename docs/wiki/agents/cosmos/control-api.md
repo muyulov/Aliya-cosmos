@@ -31,6 +31,7 @@
 | 世界 | `get_world_view(force=False)` | 世界推演结果 |
 | 世界 | `refresh_world()` | 强制刷新推演 |
 | 世界 | `set_aliya_context(ctx)` | 提供 Aliya 侧上下文 |
+| 世界 | `report_world_outcome(report)` | 回写已执行的行动；回应由 cosmos 判定 |
 | 消息 | `deliver(text, session_id=..., kind="chat")` | 回应用户；`kind="system"` 用于失败提示 |
 | 消息 | `notify(text)` | 进展通知（受节流） |
 | 消息 | `send_proactive(text, urgency=0.5)` | 主动发起对话（受节流；`urgency >= 0.8` 可突破小时预算） |
@@ -177,6 +178,7 @@ async def report_presence(self, signal: PresenceInput) -> PresenceSnapshot: ...
 async def get_world_view(self, force: bool = False) -> WorldInference | None: ...
 async def refresh_world(self) -> WorldInference | None: ...
 async def set_aliya_context(self, ctx: AliyaContext) -> None: ...
+async def report_world_outcome(self, report: WorldOutcomeReport) -> dict[str, object]: ...
 ```
 
 | 方法 | 说明 |
@@ -188,6 +190,7 @@ async def set_aliya_context(self, ctx: AliyaContext) -> None: ...
 | `get_world_view()` | 走缓存；`force=True` 同步等一次新推演（受 10s 超时，默认不复用缓存） |
 | `refresh_world()` | 绕过窗口，但允许复用相同输入的缓存；事件链路常用，返回结果或 `None` |
 | `set_aliya_context()` | 只存不解读；覆盖式写入，`None` 字段表示清除。`comms` 变化会同步到终端投递策略（积压 / 延迟），见[终端 §7.2](terminal.md#72-投递语义) |
+| `report_world_outcome()` | 只接收「执行了哪个建议」这类行为事实，不含消息原文；是否被回应由 cosmos 用下一轮观测判定，Aliya 不自报效果 |
 
 `get_presence()` 是同步读取内存，不是实时采集。需要变更通知时用订阅，不要轮询。
 

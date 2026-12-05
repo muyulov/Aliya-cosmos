@@ -59,6 +59,8 @@ class TurnContext:
     #: 合并回合对应的全部用户消息 id；成功回复后据此登记「已答复」
     source_message_ids: tuple[str, ...] = ()
     sent: bool = False
+    #: 实际投递时刻；世界行动回写用它当时间基准，不能用回合结束时间
+    sent_at: datetime | None = None
     proactive: bool = False
     #: 回合来源决定出站通道：用户回复 / 主动消息 / 事件汇报 / 独立活动。
     origin: Literal["user", "proactive", "event", "activity"] = "user"
@@ -73,6 +75,9 @@ class TurnContext:
     #: 队列满时是否允许丢弃；只有进度类汇报可以丢。
     droppable: bool = False
     replies: list[str] = field(default_factory=list)
+    #: 回合开始时绑定的世界建议；收尾回写用，避免回合中途被新推演替换
+    world_inference_id: str = ""
+    world_action: str = ""
     sender: Callable[[str], Awaitable[bool | None]] | None = field(default=None, repr=False)
     #: 系统提示发送器：失败提示以 system 身份投递，不记成 Aliya 的回复。
     system_sender: Callable[[str], Awaitable[bool | None]] | None = field(

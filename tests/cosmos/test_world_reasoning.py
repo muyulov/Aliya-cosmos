@@ -11,6 +11,7 @@ from agent.cosmos.contracts import PresenceSignal, TimeSignal, WorldInput
 from agent.cosmos.world.reasoning import (
     DraftActionWindow,
     DraftHypothesis,
+    DraftPrediction,
     LLMWorldReasoningPort,
     WorldInferenceDraft,
 )
@@ -134,6 +135,15 @@ async def test_提示词只列出当前可用的信号() -> None:
     assert llm.kwargs[0]["model"] is None
     assert llm.kwargs[0]["temperature"] == 0.4
     assert llm.kwargs[0]["max_tokens"] == 2400
+
+
+async def test_提示词字段数与输出模板一致() -> None:
+    llm = FakeLLM(_draft())
+    _ = await _port(llm).infer(_input(PresenceSignal(online_state="online")))
+
+    user_prompt = cast(str, llm.messages[0][1]["content"])
+    assert "这 7 个字段" in user_prompt
+    assert "prediction" in user_prompt
 
 
 async def test_可单独指定更便宜的模型() -> None:
@@ -303,6 +313,30 @@ async def test_self_信号进入可用名单() -> None:
     _ = await _port(llm).infer(payload)
     system_prompt = cast(str, llm.messages[0][0]["content"])
     assert "self_state" in system_prompt and "ship" in system_prompt
+
+
+async def test_预测进入契约并裁剪越界值() -> None:
+    draft = _draft(
+        prediction=DraftPrediction(
+            horizon_minutes=999,
+            online_prob=0.8,
+            reply_prob=1.7,
+            note="你还会在线一会儿",
+        )
+    )
+    result = await _port(FakeLLM(draft)).infer(_input(PresenceSignal(online_state="online")))
+
+    assert result.prediction is not None
+    assert result.prediction.horizon_minutes == 240
+    assert result.prediction.online_prob == 0.8
+    assert result.prediction.reply_prob == 1.0
+    assert result.prediction.note == "你还会在线一会儿"
+
+
+async def test_空预测不制造假精确() -> None:
+    draft = _draft(prediction=DraftPrediction())
+    result = await _port(FakeLLM(draft)).infer(_input(PresenceSignal(online_state="online")))
+    assert result.prediction is None
 
 
 async def test_self_view被写入推理结果() -> None:

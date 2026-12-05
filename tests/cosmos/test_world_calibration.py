@@ -67,6 +67,31 @@ def test_读取轨迹跳过坏行_并支持窗口(tmp_path: Path) -> None:
     assert [record.inference_id for record in records] == ["keep"]
 
 
+def test_轮转后的旧轨迹仍参与校准(tmp_path: Path) -> None:
+    path = tmp_path / "trace.jsonl"
+    rotated = tmp_path / "trace.jsonl.1"
+    now = datetime.now(UTC)
+
+    def line(identifier: str, at: datetime) -> str:
+        return json.dumps(
+            {"at": at.isoformat(), "inference_id": identifier, "prediction_error": 0.1}
+        )
+
+    _ = rotated.write_text(line("old", now - timedelta(minutes=10)), encoding="utf-8")
+    _ = path.write_text(line("new", now), encoding="utf-8")
+
+    records = read_traces(path, now=now)
+
+    assert [record.inference_id for record in records] == ["old", "new"]
+
+
+def test_全正样本不把阈值拉到最低() -> None:
+    record = TraceRecord(at=datetime.now(UTC), inference_id="inf_all_positive", salience=0.5)
+    pairs = [(record, 1.0)] * 5
+
+    assert fit_min_salience(pairs) == 0.35
+
+
 def test_空轨迹返回默认校准(tmp_path: Path) -> None:
     report = calibrate(tmp_path / "missing.jsonl")
     assert report.records == 0

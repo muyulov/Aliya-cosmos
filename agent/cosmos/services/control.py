@@ -38,6 +38,7 @@ from agent.cosmos.contracts import (
     TerminalMessage,
     WorldInference,
     WorldInferenceEvent,
+    WorldOutcomeReport,
 )
 from agent.cosmos.errors import (
     AgentInvokeError,
@@ -352,6 +353,12 @@ class ControlService(Service):
         # 通信条件是终端的投递策略，必须跟着她所在舱室一起变
         if ctx.comms is not None:
             self._terminal.set_comms(ctx.comms)
+
+    async def report_world_outcome(self, report: dict[str, object]) -> dict[str, object]:
+        """Aliya 上报已执行的行动；只接收行为事实，不接收消息原文。"""
+        parsed = WorldOutcomeReport.model_validate(report)
+        await self._world.record_outcome(parsed)
+        return {"accepted": parsed.executed}
 
     # ---------- 消息 ----------
 

@@ -140,13 +140,18 @@ def fit_temperature(pairs: Sequence[tuple[TraceRecord, float]]) -> float:
 
 
 def fit_min_salience(pairs: Sequence[tuple[TraceRecord, float]]) -> float:
-    """在显著性网格上最大化 F1；全正样本时保持低阈值。"""
+    """在显著性网格上最大化 F1；单一类别时保守回到默认阈值。
+
+    全正样本说明「每轮预测都成立」，此时任何阈值都能拿到 100% 召回，
+    F1 无法区分好坏。返回 0.05 会让几乎所有事件都触发推演，形成触发风暴；
+    这里回到默认 0.35，宁可少触发一次。
+    """
     usable = [(record, label) for record, label in pairs if record.salience > 0]
     if usable:
         pairs = usable
     positives = sum(1 for _, label in pairs if label >= 0.5)
     if positives == 0 or positives == len(pairs):
-        return 0.05 if positives == len(pairs) else 0.35
+        return 0.35
     best_threshold = 0.35
     best_f1 = -1.0
     for threshold in SALIENCE_GRID:
@@ -252,6 +257,10 @@ def _label_pairs(
     for previous, following in pairwise(records):
         if following.prediction_error is None:
             continue
+        # 只有链路这类恒常维度参与时，误差几乎总是低值，标签会全变成正例；
+        # 至少要有在线/回话之一，才值得作为「预测是否成立」的代理标签。
+        if not _has_behavioral_dimension(following):
+            continue
         # 间隔太远就不构成「上一轮预测 → 下一轮观测」的因果对，
         # 否则会把几天后的状态当成即时验证。
         gap = (following.at - previous.at).total_seconds()
@@ -270,9 +279,20 @@ def _label_pairs(
             1.0 if record.prediction_error <= label_error else 0.0,
         )
         for record in records
-        if record.prediction_error is not None
+        if record.prediction_error is not None and _has_behavioral_dimension(record)
     ]
     return fallback, "self_error"
+
+
+def _has_behavioral_dimension(record: TraceRecord) -> bool:
+    """轨迹里是否至少有一个「会变的行为维度」参与过误差。
+
+    旧轨迹没有 `prediction_breakdown`，保持旧行为（放行），避免历史样本失效。
+    """
+    raw = record.raw.get("prediction_breakdown")
+    if not isinstance(raw, dict) or not raw:
+        return True
+    return "online" in raw or "reply" in raw
 
 
 def _temperature_scale(probability: float, temperature: float) -> float:

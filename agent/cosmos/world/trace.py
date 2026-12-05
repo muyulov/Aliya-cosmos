@@ -64,30 +64,37 @@ def read_traces(
 ) -> list[TraceRecord]:
     """读轨迹并按时间窗口过滤；坏行跳过，不阻断整体校准。"""
     trace_path = Path(path)
-    if not trace_path.exists():
-        return []
     current = now or datetime.now(tz=UTC)
     # 先按时间窗口粗过滤，再排序；窗口外的轨迹不参与本轮校准，
     # 避免旧阈值/旧模型的行为污染当前拟合。
     cutoff = current - timedelta(days=window_days)
     records: list[TraceRecord] = []
-    with trace_path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            text = line.strip()
-            if not text:
-                continue
-            try:
-                raw: object = cast("object", json.loads(text))
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(raw, dict):
-                continue
-            try:
-                record = TraceRecord.from_dict(cast("dict[str, object]", raw))
-            except ValueError:
-                continue
-            if record.at >= cutoff:
-                records.append(record)
+    seen: set[tuple[str, str]] = set()
+    # 轮转后的 .1 仍是窗口内的数据；不读会让刚轮转后的校准样本骤减。
+    for candidate in (trace_path.with_name(f"{trace_path.name}.1"), trace_path):
+        if not candidate.exists():
+            continue
+        with candidate.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    raw: object = cast("object", json.loads(text))
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(raw, dict):
+                    continue
+                try:
+                    record = TraceRecord.from_dict(cast("dict[str, object]", raw))
+                except ValueError:
+                    continue
+                key = (record.inference_id, record.at.isoformat())
+                if key in seen:
+                    continue
+                if record.at >= cutoff:
+                    records.append(record)
+                    seen.add(key)
     records.sort(key=lambda item: item.at)
     return records
 

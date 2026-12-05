@@ -35,6 +35,7 @@ from agent.cosmos.contracts import (
     TaskHandle,
     TerminalMessage,
     WorldInference,
+    WorldOutcomeReport,
 )
 from agent.cosmos.contracts.rpc import (
     AckInbound,
@@ -509,6 +510,12 @@ class RemoteControl:
 
     async def set_aliya_context(self, ctx: AliyaContext) -> None:
         _ = await self.call("set_aliya_context", {"context": ctx.model_dump(mode="json")})
+
+    async def report_world_outcome(self, report: WorldOutcomeReport) -> None:
+        _ = await self.call(
+            "report_world_outcome",
+            {"report": report.model_dump(mode="json")},
+        )
 
     # ---------- 消息 ----------
 

@@ -79,7 +79,7 @@ DURATION_SAMPLES = 20
 
 @dataclass(slots=True)
 class _Record:
-    """一次任务的全部内部状态。"""
+    """一次任务的全部内部状态；实例一律用关键字参数构造。"""
 
     task_id: str
     request: AgentRequest
@@ -441,7 +441,7 @@ class AgentRuntimeService(Service):
             queue_depth=len(slot.queue) if slot is not None else 0,
         )
 
-    def recent_results(self, limit: int = 5) -> list[tuple[AgentResult, datetime, float]]:
+    def recent_results(self, limit: int = 5) -> list[tuple[AgentResult, datetime, float, str]]:
         """最近完成的任务结果：世界推理用，不含正文与 task_id。"""
         records = [
             record
@@ -452,13 +452,18 @@ class AgentRuntimeService(Service):
             key=lambda record: record.finished_at or record.request.created_at,
             reverse=True,
         )
-        results: list[tuple[AgentResult, datetime, float]] = []
+        results: list[tuple[AgentResult, datetime, float, str]] = []
         for record in records[:limit]:
             result = record.result
             if result is None:
                 continue
             results.append(
-                (result, record.finished_at or record.request.created_at, record.elapsed)
+                (
+                    result,
+                    record.finished_at or record.request.created_at,
+                    record.elapsed,
+                    record.request.label,
+                )
             )
         return results
 

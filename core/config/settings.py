@@ -454,11 +454,48 @@ class AgentWorldBeliefSettings(_AgentConfigNode):
     observation_weight: float = Field(default=0.6, ge=0, le=1)
 
 
+class AgentWorldCuriositySettings(_AgentConfigNode):
+    """好奇心触发：不确定性高且久未观测时，主动补一次推演。
+
+    对应主动推断里的认识性行动（epistemic action）：智能体为了降低不确定
+    性而主动采样世界，而不是等外部事件把它叫醒。
+    """
+
+    enabled: bool = True
+    #: 两次好奇心推演的最小间隔（秒）；太密会退化成固定周期轮询
+    interval_seconds: int = Field(default=900, ge=60)
+    #: 信念不确定性达到该值才值得主动补推演
+    uncertainty_threshold: float = Field(default=0.55, ge=0, le=1)
+    #: 每小时最多几次，防止端点被持续打爆
+    max_per_hour: int = Field(default=4, ge=0)
+
+
+class AgentWorldOutcomeSettings(_AgentConfigNode):
+    """行动结果回写与回应判定。"""
+
+    enabled: bool = True
+    #: 主动行动后多久没有用户消息就判为未回应（分钟）
+    reply_window_minutes: int = Field(default=30, ge=1)
+    #: 同时在等回应的行动上限；超出后丢最旧
+    max_pending: int = Field(default=32, ge=1)
+    #: 结果 JSONL 路径；None 使用 state_dir/world_outcome.jsonl
+    path: str | None = None
+    #: 结果文件达到该字节数后轮转为 .1；0 表示关闭轮转
+    max_bytes: int = Field(default=2_000_000, ge=0)
+
+
 class AgentWorldPolicySettings(_AgentConfigNode):
     """有限时域 EFE 的前瞻深度与折扣。"""
 
+    #: 基础（最小时）前瞻步数
     horizon: int = Field(default=2, ge=1, le=3)
+    #: 自适应前瞻的上限：不确定性越高越靠近它
+    max_horizon: int = Field(default=3, ge=1, le=3)
+    #: true 时按信念不确定性在 [horizon, max_horizon] 之间扩展
+    adaptive: bool = True
     discount: float = Field(default=0.8, ge=0, le=1)
+    #: 离线归因产出的行动权重（JSON）；为空时使用模块内手写先验
+    action_weights_path: str | None = None
 
 
 class AgentWorldCalibrationSettings(_AgentConfigNode):
@@ -469,8 +506,20 @@ class AgentWorldCalibrationSettings(_AgentConfigNode):
     evidence_weight: float = Field(default=0.55, ge=0, le=1)
     #: 低于该值的假设不进入 Aliya 的决策输入
     min_hypothesis_confidence: float = Field(default=0.2, ge=0, le=1)
+    #: 整体置信度低于该值时，侵入性行动降级为观察（选择性前瞻）
+    min_action_confidence: float = Field(default=0.45, ge=0, le=1)
     #: 校准报告路径；设置后启动时自动回填 temperature / min_salience
     report_path: str | None = None
+    #: 在线预测可靠度文件；None 使用 state_dir/world_predictor.json
+    predictor_path: str | None = None
+    #: 可靠度的 EWMA 衰减：越大越只看近期
+    predictor_decay: float = Field(default=0.8, ge=0.05, le=0.99)
+    #: 低于该可靠度的维度不再参与 surprise（样本足够后生效）
+    predictor_min_reliability: float = Field(default=0.7, ge=0, le=1)
+    #: 至少观测这么多次才允许屏蔽某个维度
+    predictor_min_samples: int = Field(default=5, ge=1)
+    #: 离线提炼的证据规则；None 表示不注入提示词
+    rules_path: str | None = None
 
 
 class AgentWorldLLMSettings(_AgentConfigNode):
@@ -497,8 +546,10 @@ class AgentWorldSettings(_AgentConfigNode):
     llm: AgentWorldLLMSettings = AgentWorldLLMSettings()
     history: AgentWorldHistorySettings = AgentWorldHistorySettings()
     triggers: AgentWorldTriggerSettings = AgentWorldTriggerSettings()
+    curiosity: AgentWorldCuriositySettings = AgentWorldCuriositySettings()
     belief: AgentWorldBeliefSettings = AgentWorldBeliefSettings()
     policy: AgentWorldPolicySettings = AgentWorldPolicySettings()
+    outcome: AgentWorldOutcomeSettings = AgentWorldOutcomeSettings()
     calibration: AgentWorldCalibrationSettings = AgentWorldCalibrationSettings()
     #: 推演轨迹：输入指纹、触发原因、结论与置信度，供离线回放/调参
     trace_enabled: bool = True

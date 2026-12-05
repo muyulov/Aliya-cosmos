@@ -665,9 +665,9 @@ async def test_低显著事件不触发推演(
     service.set_port(port)
     await service.start()
     try:
-        await service.on_event("tick")
+        _ = await service.on_event("tick")
         assert port.payloads == []
-        await service.on_event("presence", {"state": "offline", "entity": "online"})
+        _ = await service.on_event("presence", {"state": "offline", "entity": "online"})
         assert len(port.payloads) == 1
     finally:
         await service.stop()
@@ -682,8 +682,8 @@ async def test_窗口内事件延迟补发(settings: Settings, clock: ClockServi
     service.set_port(port)
     await service.start()
     try:
-        await service.on_event("presence", {"state": "offline", "entity": "online"})
-        await service.on_event("presence", {"state": "busy", "entity": "busy"})
+        _ = await service.on_event("presence", {"state": "offline", "entity": "online"})
+        _ = await service.on_event("presence", {"state": "busy", "entity": "busy"})
         assert len(port.payloads) == 1
         await asyncio.sleep(0.15)
         assert len(port.payloads) == 2
@@ -698,8 +698,8 @@ async def test_重复事件被去重(settings: Settings, clock: ClockService, bu
     service.set_port(port)
     await service.start()
     try:
-        await service.on_event("presence", {"state": "offline", "entity": "online"})
-        await service.on_event("presence", {"state": "offline", "entity": "online"})
+        _ = await service.on_event("presence", {"state": "offline", "entity": "online"})
+        _ = await service.on_event("presence", {"state": "offline", "entity": "online"})
         assert len(port.payloads) == 1
     finally:
         await service.stop()

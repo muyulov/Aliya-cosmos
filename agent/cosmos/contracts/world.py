@@ -83,6 +83,9 @@ class OutcomeSignal(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
 
     status: Literal["ok", "partial", "failed", "cancelled"]
+    #: 任务标签；一致性账本靠它把「消失的任务」与「结束的结果」精确配对。
+    #: 旧轨迹没有这个字段时留空，此时不能用来解释具体任务的消失。
+    label: str = ""
     finished_minutes_ago: int = Field(default=0, ge=0)
     elapsed_seconds: float = 0.0
 
@@ -139,6 +142,31 @@ class BeliefState(BaseModel):
     updated_at: datetime | None = None
 
 
+class WorldPrediction(BaseModel):
+    """对下一时段的可验证预测。
+
+    世界模型只有「先说会发生什么、再看有没有发生」才能被证伪。这里的每个
+    概率都对应下一轮输入里能直接观测到的字段，桥接层据此计算 surprise：
+
+    - `online_prob` ↔ `presence.online_state`
+    - `reply_prob` ↔ 是否有严格晚于预测时刻的新用户消息（不看 15 分钟滚动计数）
+    - `task_done_prob` ↔ `tasks.recent_outcomes`
+    - `link_stable_prob` ↔ `link.state`
+
+    概率留空表示「这项没有判断」，不参与误差计算；不要用 0.5 伪装成有判断。
+    """
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
+
+    horizon_minutes: int = Field(default=30, ge=1, le=240)
+    online_prob: float | None = Field(default=None, ge=0, le=1)
+    reply_prob: float | None = Field(default=None, ge=0, le=1)
+    task_done_prob: float | None = Field(default=None, ge=0, le=1)
+    link_stable_prob: float | None = Field(default=None, ge=0, le=1)
+    #: 一句话说明「接下来会发生什么」，供 Aliya 参考，不参与误差计算
+    note: str = ""
+
+
 class WorldInferenceDigest(BaseModel):
     """上一轮推演的摘要：只给结论，不给全文，避免上下文无限膨胀。"""
 
@@ -150,6 +178,8 @@ class WorldInferenceDigest(BaseModel):
     snapshot: str
     confidence: float = Field(default=0.0, ge=0, le=1)
     signals_used: list[str] = Field(default_factory=list)
+    #: 上一轮承诺的预测；下一轮据此对账，而不是只看摘要
+    prediction: WorldPrediction | None = None
 
 
 class AliyaContext(BaseModel):
@@ -293,6 +323,8 @@ class ActionChoice(BaseModel):
     rationale: str = ""
     #: 由对应 ActionWindow 带过来的目的地
     target: str | None = None
+    #: 因整体置信度不足被降级（侵入性行动 → observe）；Aliya 不应把降级结果当成方向
+    gated: bool = False
 
 
 class WorldInference(BaseModel):
@@ -329,6 +361,36 @@ class WorldInference(BaseModel):
     action_choice: ActionChoice | None = None
     #: 对她处境的一句话判断；由 self_state / ship 信号推出
     self_view: SelfView | None = None
+    #: 对下一时段的可验证预测；下一轮据此计算 `prediction_error`
+    prediction: WorldPrediction | None = None
+    #: 本轮 surprise 的分项误差（online / reply / task / link），供轨迹归因
+    prediction_breakdown: dict[str, float] = Field(default_factory=dict)
+    #: 各预测维度当前的可靠度（0–1）；长期低的维度已退出 surprise
+    prediction_reliability: dict[str, float] = Field(default_factory=dict)
+    #: 与上一轮的世界自洽程度；低值表示有实体消失/瞬移且找不到证据
+    state_consistency: float = Field(default=1.0, ge=0, le=1)
+    #: 本轮找不到合理解释的丢失实体，如 `task:修复登录`
+    dropped_entities: list[str] = Field(default_factory=list)
+
+
+class WorldOutcomeReport(BaseModel):
+    """Aliya 回写的行动结果。
+
+    只报「我执行了哪个建议」这类行为事实，不含消息原文；`replied` 由 cosmos
+    在下一轮观测里判定，Aliya 上报时留空。
+    """
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
+
+    inference_id: str
+    action: ActionKind
+    #: 行动来源：主动打扰 / 独立活动 / 其它回合
+    origin: Literal["proactive", "activity", "user", "event", "manual"] = "proactive"
+    executed: bool = True
+    sent_at: datetime
+    #: 判定字段：cosmos 填写，Aliya 不填
+    replied: bool | None = None
+    latency_seconds: float | None = Field(default=None, ge=0)
 
 
 class WorldInferenceEvent(BaseModel):
@@ -341,5 +403,13 @@ class WorldInferenceEvent(BaseModel):
     #: 距生成时间
     age_seconds: float = Field(default=0.0, ge=0)
     trigger: Literal[
-        "tick", "presence", "dispatch", "silence", "manual", "user_message", "mood", "link"
+        "tick",
+        "presence",
+        "dispatch",
+        "silence",
+        "manual",
+        "user_message",
+        "mood",
+        "link",
+        "curiosity",
     ] = "tick"
