@@ -24,6 +24,7 @@ from agent.aliya.memory import MemoryKind, MemoryScope, MemoryStore
 from agent.aliya.ports import ControlPort
 from agent.aliya.prompt.builder import PromptBuilder
 from agent.aliya.prompt.loader import load_charter, load_persona
+from agent.aliya.turn.burst import Burst
 from agent.aliya.turn.context import TurnContext, format_presence
 from agent.aliya.turn.postcheck import check
 from agent.aliya.turn.runner import TurnRunner
@@ -252,7 +253,7 @@ class AliyaRuntime:
         #: 入站泵的落点：消费循环要对入站带超时等待，直接超时 await 异步生成器会把它关掉
         self._inbound_queue: asyncio.Queue[InboundEnvelope] = asyncio.Queue(maxsize=256)
         #: 合并窗口里读到的跨会话消息：不能混进当前回合，下一轮再处理
-        self._carry: deque[InboundEnvelope] = deque()
+        self._deferred_inbound: deque[InboundEnvelope] = deque()
         #: 用户是否正在输入；由 presence.changed 刷新，收到消息后立即清零
         self._typing: bool = False
         self._worker: asyncio.Task[None] | None = None
@@ -538,7 +539,7 @@ class AliyaRuntime:
         await asyncio.sleep(0.02)
         while (
             self._pending_inbound > 0
-            or bool(self._carry)
+            or bool(self._deferred_inbound)
             or not self._inbound_queue.empty()
             or not self._queue.empty()
             or self._current_turn is not None
@@ -751,13 +752,18 @@ class AliyaRuntime:
 
     async def _consume_inbound(self) -> None:
         while True:
-            envelope = self._carry.popleft() if self._carry else await self._inbound_queue.get()
+            envelope = (
+                self._deferred_inbound.popleft()
+                if self._deferred_inbound
+                else await self._inbound_queue.get()
+            )
             self._pending_inbound += 1
             message_id = envelope.message.message_id
             try:
                 if not await self._accept_inbound(envelope):
                     continue
-                burst = await self._collect_burst(envelope)
+                burst = Burst.open(envelope, now=time.monotonic())
+                await self._fill_burst(burst)
                 await self._dispatch_inbound(burst)
             except Exception:
                 # 单条消息处理失败不能让入站消费永久停摆。
@@ -805,48 +811,45 @@ class AliyaRuntime:
             self._presence = envelope.presence
         return True
 
-    async def _collect_burst(self, first: InboundEnvelope) -> list[InboundEnvelope]:
-        """收取静默窗口内的后续消息；用户还在输入时继续等，但有上限。"""
+    async def _fill_burst(self, burst: Burst) -> None:
+        """在静默窗口内继续收同会话消息；危机消息不等窗口，立即收口。"""
         config = self._config.inbound
-        if not config.merge_enabled or config.merge_max_messages <= 1:
-            return [first]
-        burst = [first]
-        started = time.monotonic()
-        last_at = started
-        while len(burst) < config.merge_max_messages:
-            now = time.monotonic()
-            if self._typing:
-                remaining = config.typing_grace_seconds - (now - started)
-                if remaining <= 0:
-                    break
-                timeout = min(config.typing_poll_seconds, remaining)
-            else:
-                remaining = config.merge_window_seconds - (now - last_at)
-                if remaining <= 0:
-                    break
-                timeout = remaining
+        if _is_crisis(burst.envelopes[0].message.text):
+            burst.stop_reason = "crisis"
+            return
+        while True:
+            timeout = burst.wait_seconds(
+                now=time.monotonic(), typing=self._typing, config=config
+            )
+            if timeout is None:
+                burst.stop_reason = burst.close_reason(typing=self._typing, config=config)
+                return
             try:
                 following = await asyncio.wait_for(self._inbound_queue.get(), timeout)
             except TimeoutError:
                 continue
-            if following.message.session_id != first.message.session_id:
+            if following.message.session_id != burst.session_id:
                 # 不同会话不能合并；先存着，下一轮单独起回合。
-                self._carry.append(following)
-                break
-            if await self._accept_inbound(following):
-                burst.append(following)
-                last_at = time.monotonic()
-        return burst
+                self._deferred_inbound.append(following)
+                burst.stop_reason = "session_changed"
+                return
+            if not await self._accept_inbound(following):
+                continue
+            burst.add(following, now=time.monotonic())
+            if _is_crisis(following.message.text):
+                burst.stop_reason = "crisis"
+                return
 
-    async def _dispatch_inbound(self, burst: list[InboundEnvelope]) -> None:
+    async def _dispatch_inbound(self, burst: Burst) -> None:
         """把一批（可能合并过的）用户消息排成一个回合。"""
-        envelope = self._merge_inbound(burst) if len(burst) > 1 else burst[0]
+        envelope = burst.merged()
         if len(burst) > 1:
             log.info(
                 "合并连发消息",
                 条数=len(burst),
-                会话=envelope.message.session_id,
+                会话=burst.session_id,
                 字数=len(envelope.message.text),
+                收口=burst.stop_reason or "quiet",
             )
         self._crisis = _is_crisis(envelope.message.text)
         # 只标第一次打断：同一活动里连发消息不该反复说「被叫了一下」
@@ -861,6 +864,11 @@ class AliyaRuntime:
             if self._life_store is not None:
                 await self._life_store.save(self._life_state)
         turn = TurnContext.from_envelope(envelope)
+        if len(burst) > 1:
+            # 合并回合只写一条 `:reply`；同批次的消息 id 交给回合收尾统一登记。
+            turn.source_message_ids = tuple(
+                item.message.message_id for item in burst.envelopes
+            )
         turn.presence = turn.presence or format_presence(self._presence)
         turn.tasks = turn.tasks or self._tasks_text()
         turn.desktop = self._desktop_text()
@@ -874,26 +882,19 @@ class AliyaRuntime:
         self._bind_turn(turn)
         _ = await self._enqueue(turn)
 
-    @staticmethod
-    def _merge_inbound(burst: list[InboundEnvelope]) -> InboundEnvelope:
-        """把连发消息并成一条；历史里剔除这几条，避免提示词出现两遍。"""
-        first, last = burst[0], burst[-1]
-        merged_ids = {item.message.message_id for item in burst}
-        # 只做拼接，不动每条消息的原文：空行、缩进、代码块都按用户写的样子保留。
-        text = "\n".join(item.message.text for item in burst)
-        conversation = last.conversation.model_copy(
-            update={
-                "turns": [
-                    turn for turn in last.conversation.turns if turn.message_id not in merged_ids
-                ]
-            }
-        )
-        return InboundEnvelope(
-            message=last.message.model_copy(update={"text": text}),
-            conversation=conversation,
-            presence=last.presence or first.presence,
-            tasks=last.tasks or first.tasks,
-        )
+    def _typing_is_current(self, at: datetime) -> bool:
+        """只接受不早于最后一条用户消息的输入状态。
+
+        入站消息与状态事件走两条消费链路；早先发布的 typing=true 事件如果
+        晚于消息被处理，会把刚清掉的状态又置回 true，让回复白等一轮。
+        """
+        if self._last_user_at is None:
+            return True
+        try:
+            return at >= self._last_user_at
+        except TypeError:
+            # 时钟来源不一致时不做比较，宁可按新状态处理，不阻断输入状态。
+            return True
 
     @staticmethod
     def _typing_of(payload: Mapping[str, object]) -> bool | None:
@@ -979,7 +980,7 @@ class AliyaRuntime:
             remember_result(event.payload, self._reported_by_dispatch)
         elif event.topic == "presence.changed":
             typing = self._typing_of(event.payload)
-            if typing is not None:
+            if typing is not None and self._typing_is_current(event.at):
                 self._typing = typing
             try:
                 self._presence = ReadablePresence.model_validate(event.payload["readable"])
@@ -1154,6 +1155,8 @@ class AliyaRuntime:
                                     reply,
                                     session_id=turn.session_id or self._last_session_id,
                                 )
+                            if turn.source_message_ids:
+                                self._memory.mark_answered(turn.source_message_ids)
                     await self._maybe_compress_memory()
                     fields = {
                         "来源": turn.origin,

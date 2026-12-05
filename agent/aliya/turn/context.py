@@ -56,6 +56,8 @@ class TurnContext:
     memory: str | None = None
     session_id: str = ""
     message_id: str = ""
+    #: 合并回合对应的全部用户消息 id；成功回复后据此登记「已答复」
+    source_message_ids: tuple[str, ...] = ()
     sent: bool = False
     proactive: bool = False
     #: 回合来源决定出站通道：用户回复 / 主动消息 / 事件汇报 / 独立活动。

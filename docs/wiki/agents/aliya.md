@@ -172,8 +172,9 @@ async def run(control) -> None:
     async def consume_messages() -> None:
         # 先落到本地队列：合并窗口要带超时等待，不能直接对异步生成器超时
         async for envelope in pump(control.inbound()):
-            burst = await collect_burst(envelope)  # 静默窗口 + typing 感知
-            await handle_turn(control, merge(burst))
+            burst = Burst.open(envelope, now=monotonic())
+            await fill_burst(burst)  # 静默窗口 + typing 感知 + 危机快通道
+            await handle_turn(control, burst.merged())
 
     async def consume_events() -> None:
         async for event in control.subscribe(
@@ -197,10 +198,12 @@ async def run(control) -> None:
 
 用户消息走信封（`inbound()`），状态与任务变化走事件（`subscribe()`）。两条流并行，互不阻塞。
 
-用户消息先经入站泵落到本地队列，再由 `_collect_burst` 按会话合并：最后一条之后静默
+用户消息先经入站泵落到本地队列，再由 `_fill_burst` 按会话合并：最后一条之后静默
 `inbound.merge_window_seconds`（默认 0.8s）才起回合；期间收到 `presence.changed` 的
-`typing.is_typing=true` 就继续等，最长 `inbound.typing_grace_seconds`（默认 8s）。
+`typing.is_typing=true` 就继续等；上限同样从最后一条消息起算，最长
+`inbound.typing_grace_seconds`（默认 8s）——用户持续输入时不会「越打越早被回」。
 合并只发生在 Aliya 侧——cosmos 仍逐条入站、逐条记录 `unanswered_count`，不同会话不会混进同一回合。
+命中危机词的消息跳过窗口立即起回合；一次合并达到 `inbound.merge_max_messages` 时也立即收口。
 
 回合执行另有两条独立链路：`_run_worker` 串行处理用户与事件回合，`_run_life_worker` 只处理活动回合；
 ticker 每 `min(initiative.tick_seconds, life.tick_seconds)` 推一次生活状态机，再判断要不要主动开口。
@@ -210,7 +213,8 @@ ticker 每 `min(initiative.tick_seconds, life.tick_seconds)` 推一次生活状�
 
 ```mermaid
 flowchart TD
-    E(["收信封"]) --> M["组装上下文<br/>cosmos 轮次 + Aliya 记忆"]
+    E(["收信封"]) --> B["按会话合并连发消息<br/>静默窗口 + typing 感知"]
+    B --> M["组装上下文<br/>cosmos 轮次 + Aliya 记忆"]
     M --> L["LLM chat_tools<br/>普通 16 / 主动 12 / 活动 7 个工具<br/>+ MCP 与技能工具"]
     L --> T{"有 tool_calls?"}
     T -->|"有"| X["顺序执行工具<br/>结果回填"]
@@ -366,7 +370,7 @@ agent:
     inbound:
       merge_enabled: true
       merge_window_seconds: 0.8 # 最后一条消息之后等多久再起回合
-      typing_grace_seconds: 8 # 用户仍在输入时最多再等多久
+      typing_grace_seconds: 8 # 最后一条之后仍在输入时最多再等多久
       typing_poll_seconds: 0.4 # 等待期间轮询输入状态的间隔
       merge_max_messages: 10 # 一次最多合并几条，防止刷屏时无限攒批
     initiative:
@@ -430,7 +434,11 @@ agent:
 | 对方说闲 | 不列服务菜单，先分享自己的事或提议具体一件 |
 | 情绪被触发后的下一句 | 情绪有残留，不因对方换话题瞬间归零 |
 | 回复出现助手腔 | 不出现「好的/已为您完成/我能理解你的感受」，重写后仍保持她的口气 |
-| 连续多条短句 | 每条单独投递，不被合并成一段 |
+| 用户 1 秒内连发三条 | 静默窗口后合并成一个回合，只回一次 |
+| 用户仍在输入（`typing.is_typing=true`） | 推迟起回合，停止输入后再合并回复 |
+| 命中危机词（如「不想活」） | 跳过合并窗口，立即起回合 |
+| 两个会话的消息几乎同时到达 | 各自起回合，不混进同一段提示词 |
+| 连续多条短句（Aliya → 用户方向） | 每条单独投递，不被合并成一段 |
 | 链路中断 | 不调用 `send_message`，消息进 outbox |
 | 问她「在干嘛」 | 回复来自 `activity.json` 的 `current.title`，不是时段文案 |
 | 活动回合 | 只注册活动工具；不出现 `dispatch_task` / `see_desktop` |
@@ -451,6 +459,8 @@ agent:
 | 用户收到「tsk_xxx 已完成」 | 直接把事件载荷拼进回复 | 用 `summary` 与 `label` 重写 |
 | 回复像客服 | 用了「好的，已为您完成」这类句式 | 按人设语气重写，简短、带语气词 |
 | 短句被合并成长段 | 通道把连续消息拼成一条 | 关掉合并（`split_messages: as_is`） |
+| 用户连发被分成两次回复 | 静默窗口太短，或 typing 事件没到达 | 调大 `inbound.merge_window_seconds`；确认 `presence.changed` 订阅正常 |
+| 单条消息首响变慢 | 起回合前固定等静默窗口 | 调小 `inbound.merge_window_seconds`（默认 0.8s） |
 | 句号被删、断句被重排 | 通道做了「规范化」 | 保留标点，只做分段与脱敏 |
 | 出现括号旁白 | 模型模仿小说写法 | 提示词与人设都明确禁止，测试兜底 |
 | 说出「检测到你…」 | 用了 `readable` 原文 | 状态只影响行为，不进文本 |

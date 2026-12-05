@@ -129,6 +129,8 @@ class ConversationContext(BaseModel):
 
 `unanswered_count` 很关键：用户连发三条说明着急，Aliya 需要知道这件事，但终端不替它决定「要快点回」。`terminal.unanswered_notice=false` 时仍统计，只是向 Aliya 传 0。
 
+终端不合并用户消息：连发仍逐条入站、逐条计数。回合级的合并由 Aliya 在入站侧按会话完成（见 `agents/aliya.md` §5），cosmos 不需要感知。
+
 ### 4.2 信封组装规则
 
 | 字段 | 规则 |

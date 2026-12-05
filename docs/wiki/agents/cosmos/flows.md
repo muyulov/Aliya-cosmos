@@ -67,6 +67,7 @@ sequenceDiagram
 | 给 Aliya 附上原始 presence 字段 | 只给 `readable`，不给 `online.state` 等原始值 |
 | 回传时改写 Aliya 的措辞 | 只做分段与脱敏，不改语义 |
 | 把这条消息写进 `DispatchContext` | 对话只写 `ConversationContext` |
+| 用户连发多条时按独立回合处理 | 终端逐条入站与记账；Aliya 在静默窗口内合并同一会话的消息，只起一个回合 |
 
 **失败分支**：Aliya 回合超时、异常、空回复或超轮次时，她不发对话消息，只上报一条
 `kind="system"` 的 `deliver`（文案来自 `reply.fallback_text`）；终端以系统提示投递，
@@ -331,16 +332,17 @@ sequenceDiagram
     U->>T: 客户端上报 online + typing.start
     T->>P: apply()
     P->>P: online: offline → online<br/>typing: false → true
-    Note over P: 去抖：online 立即推，typing 等 settle 3s
+    Note over P: 去抖：online 与 typing=true 立即推，typing=false 等 settle 3s
     P-->>A: presence.changed（全量快照）
     Note over A: 你在线，正在输入<br/>稍等，别插话
-    A->>A: 暂缓待发的主动消息（留在本地）
+    A->>A: 暂缓待发的主动消息；用户回合也先不起
 
-    P-->>A: 3s 后 typing=false
+    P-->>A: typing=false（停顿或发送后）
     Note over A: 你在线，1 分钟没说话了<br/>继续等待，hint 不是命令
 
-    U->>T: 发出消息
-    T->>A: InboundEnvelope
+    U->>T: 发出消息（可能连发多条）
+    T->>A: InboundEnvelope（逐条入站）
+    Note over A: 静默窗口内合并同一会话的连发消息
     A->>T: deliver(...)
     T->>U: 回应
     Note over A: 可参考刚才的停顿，但不提状态
@@ -359,7 +361,7 @@ sequenceDiagram
 
 | 易错点 | 正确做法 |
 | --- | --- |
-| 每个按键都推一次 `typing.changed` | 用 `typing_settle_seconds` 合并，只推开始与结束 |
+| 每个按键都推一次 `typing.changed` | `typing=true` 立即推；`typing=false` 用 `typing_settle_seconds` 合并，避免每个按键都推 |
 | 只推 diff 不给完整快照 | 推全量快照，消费方不需要自己拼状态 |
 | cosmos 直接取消 Aliya 待发的消息并丢弃 | 只有 5s 窗口内的「已提交待发」可取消；Aliya 本地的草稿它管不着 |
 | 把「正在输入」当作「马上会发消息」 | 只描述事实，不给强推断；`hint` 用「稍等」而非「一定会发」 |

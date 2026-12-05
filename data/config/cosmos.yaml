@@ -122,7 +122,7 @@ agent:
     inbound:
       merge_enabled: true
       merge_window_seconds: 0.8 # 最后一条消息之后等待多久再开始回合
-      typing_grace_seconds: 8 # 用户仍在输入时最多再等多久
+      typing_grace_seconds: 8 # 最后一条之后仍在输入时最多再等多久
       typing_poll_seconds: 0.4 # 等待期间轮询输入状态的间隔
       merge_max_messages: 10 # 一次最多合并多少条
     initiative:

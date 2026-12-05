@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +22,9 @@ MemoryScope = Literal["anchor", "open_topic", "unspoken", "fact", "summary", "in
 
 #: 意图列表的硬上限：去重后仍异常时按写入顺序丢弃最早的。
 _MAX_INTENTS = 50
+
+#: 已回答消息 id 的保留条数；turns 默认只留 200 条，1000 足够覆盖。
+_MAX_ANSWERED = 1000
 
 #: 落盘前拒绝的敏感信息：API key、GitHub token、身份证、银行卡。
 _PII = (
@@ -61,6 +65,8 @@ class MemoryStore:
         self._dir: Path = Path(root)
         self._dir.mkdir(parents=True, exist_ok=True)
         self._user_ids: set[str] | None = None
+        #: 已答复的消息 id；合并回合里前面几条没有 `:reply` 前缀，需要显式记账。
+        self._answered_ids: list[str] | None = None
         log.debug("记忆存储已就绪", 目录=str(self._dir))
 
     # ---------- 回合 ----------
@@ -103,6 +109,40 @@ class MemoryStore:
         self._user_ids.add(message_id)
         return True
 
+    def mark_answered(self, message_ids: Sequence[str]) -> None:
+        """记录一批已答复的消息 id。
+
+        合并回合只写一条 `:reply`，同批次前面的消息需要显式记账，
+        否则重启时会被当成未回复回合重新起一轮。只保留最近的
+        `_MAX_ANSWERED` 条：turns 本身会裁剪，更早的 id 不会再被查。
+        """
+        ids = [item for item in message_ids if item]
+        if not ids:
+            return
+        answered = self._load_answered()
+        known = set(answered)
+        added = [item for item in ids if item not in known]
+        if not added:
+            return
+        answered.extend(added)
+        if len(answered) > _MAX_ANSWERED:
+            del answered[: len(answered) - _MAX_ANSWERED]
+        try:
+            self._write_json("answered.json", answered)
+        except OSError as exc:
+            # 落盘失败时内存里仍然生效，至少本次进程不会再重放。
+            log.warning("已回答标记写盘失败", 原因=str(exc))
+
+    def _load_answered(self) -> list[str]:
+        if self._answered_ids is None:
+            data = self._read_json("answered.json", [])
+            self._answered_ids = (
+                [item for item in cast("list[object]", data) if isinstance(item, str)]
+                if isinstance(data, list)
+                else []
+            )
+        return self._answered_ids
+
     def unanswered_turns(self, limit: int = 5) -> list[Turn]:
         """找出没有对应回复的用户回合，用于启动恢复。"""
         if limit <= 0:
@@ -113,7 +153,14 @@ class MemoryStore:
             for turn in turns
             if turn.role == "aliya" and turn.message_id.endswith(":reply")
         }
-        pending = [turn for turn in turns if turn.role == "user" and turn.message_id not in replied]
+        answered = set(self._load_answered())
+        pending = [
+            turn
+            for turn in turns
+            if turn.role == "user"
+            and turn.message_id not in replied
+            and turn.message_id not in answered
+        ]
         return pending[-limit:]
 
     def recent_turns(self, limit: int = 20) -> list[Turn]:

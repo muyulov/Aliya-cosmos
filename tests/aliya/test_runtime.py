@@ -337,10 +337,12 @@ async def wait_until(predicate: Callable[[], bool], *, timeout: float = 2.0) -> 
     raise AssertionError("等待条件超时")
 
 
-def presence_event(sequence: int, *, typing: bool) -> CosmosEvent:
+def presence_event(
+    sequence: int, *, typing: bool, at: datetime | None = None
+) -> CosmosEvent:
     """构造一条带输入状态的 presence.changed 事件。"""
     readable = ReadablePresence(summary="你在线，正在输入", tone="engaged")
-    now = datetime.now(UTC)
+    now = at or datetime.now(UTC)
     return CosmosEvent(
         event_id=f"p{sequence}",
         topic="presence.changed",
@@ -478,6 +480,152 @@ async def test_用户仍在输入时延后回复(tmp_path: Path) -> None:
         assert "第一句\n第二句" in llm.prompt_text
     finally:
         await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_输入上限从最后一条消息重新计时(tmp_path: Path) -> None:
+    """用户补发一条后，typing 上限应从新消息重新起算，不能在 burst 起点被耗尽。"""
+    control = FakeControl()
+    llm = FakeLLM()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=llm,
+        config=make_config(
+            tmp_path,
+            inbound=AgentAliyaInboundSettings(
+                merge_window_seconds=0.5,
+                typing_poll_seconds=0.01,
+                typing_grace_seconds=1.5,
+            ),
+        ),
+    )
+    await runtime.start()
+    try:
+        control.inbound_queue.put_nowait(make_envelope("m1", "第一句"))
+        await wait_until(lambda: control.acked == ["m1"])
+        control.event_queue.put_nowait(presence_event(1, typing=True))
+        await wait_until(lambda: runtime._typing)
+        # 超过静默窗口，但仍在 grace 内：不回
+        await asyncio.sleep(0.8)
+        assert control.delivered == []
+
+        control.inbound_queue.put_nowait(make_envelope("m2", "第二句"))
+        await wait_until(lambda: "m2" in control.acked)
+        # 消息到达会清空 typing；模拟用户继续输入
+        control.event_queue.put_nowait(presence_event(2, typing=True))
+        await wait_until(lambda: runtime._typing)
+        # 距 m1 已超过 1.5s（旧规则会在这里切断），但距 m2 还没到上限
+        await asyncio.sleep(0.8)
+        assert control.delivered == []
+
+        control.event_queue.put_nowait(presence_event(3, typing=False))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+        assert control.delivered == ["在。"]
+        assert "第一句\n第二句" in llm.prompt_text
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_危机消息跳过合并窗口(tmp_path: Path) -> None:
+    """命中危机词时不等静默窗口，安全优先。"""
+    control = FakeControl()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=FakeLLM(),
+        config=make_config(
+            tmp_path,
+            inbound=AgentAliyaInboundSettings(
+                merge_window_seconds=5.0,
+                typing_grace_seconds=5.0,
+            ),
+        ),
+    )
+    await runtime.start()
+    try:
+        control.inbound_queue.put_nowait(make_envelope("m1", "我不想活了"))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=1)
+        assert control.delivered == ["在。"]
+        assert runtime._crisis is True
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_合并达到上限立即起回合(tmp_path: Path) -> None:
+    """窗口远大于测试时长，凑满上限时也应立即收口。"""
+    control = FakeControl()
+    llm = FakeLLM()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=llm,
+        config=make_config(
+            tmp_path,
+            inbound=AgentAliyaInboundSettings(
+                merge_window_seconds=5.0,
+                typing_grace_seconds=5.0,
+                merge_max_messages=2,
+            ),
+        ),
+    )
+    await runtime.start()
+    try:
+        control.inbound_queue.put_nowait(make_envelope("m1", "第一句"))
+        control.inbound_queue.put_nowait(make_envelope("m2", "第二句"))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=1)
+        assert control.delivered == ["在。"]
+        assert "第一句\n第二句" in llm.prompt_text
+    finally:
+        await runtime.stop()
+
+
+def test_迟到的输入事件不覆盖消息状态(tmp_path: Path) -> None:
+    """消息之后才被消费的旧 typing=true 事件，不能把刚清掉的状态又置回。"""
+    runtime = AliyaRuntime(
+        control=FakeControl(),
+        llm=FakeLLM(),
+        config=make_config(tmp_path),
+    )
+    runtime._last_user_at = datetime(2026, 12, 5, 10, 0, 5, tzinfo=UTC)
+
+    runtime._cache_event(
+        presence_event(1, typing=True, at=datetime(2026, 12, 5, 10, 0, 4, tzinfo=UTC))
+    )
+    assert runtime._typing is False
+
+    runtime._cache_event(
+        presence_event(2, typing=True, at=datetime(2026, 12, 5, 10, 0, 6, tzinfo=UTC))
+    )
+    assert runtime._typing is True
+
+
+@pytest.mark.asyncio
+async def test_合并回复后重启不重放同批次消息(tmp_path: Path) -> None:
+    """合并回合只写最后一条的 :reply，前面几条必须登记为已答复。"""
+    control = FakeControl()
+    runtime = AliyaRuntime(control=control, llm=FakeLLM(), config=make_config(tmp_path))
+    await runtime.start()
+    try:
+        control.inbound_queue.put_nowait(make_envelope("m1", "第一句"))
+        control.inbound_queue.put_nowait(make_envelope("m2", "第二句"))
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+        assert control.delivered == ["在。"]
+        assert MemoryStore(tmp_path).unanswered_turns() == []
+    finally:
+        await runtime.stop()
+
+    restarted_control = FakeControl()
+    restarted = AliyaRuntime(
+        control=restarted_control,
+        llm=FakeLLM(),
+        config=make_config(tmp_path),
+    )
+    await restarted.start()
+    try:
+        await asyncio.wait_for(restarted.wait_idle(), timeout=2)
+        assert restarted_control.delivered == []
+    finally:
+        await restarted.stop()
 
 
 @pytest.mark.asyncio

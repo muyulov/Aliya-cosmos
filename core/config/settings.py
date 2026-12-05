@@ -621,7 +621,8 @@ class AgentAliyaInboundSettings(_AgentConfigNode):
     merge_enabled: bool = True
     #: 最后一条消息之后等待多久再开始回合
     merge_window_seconds: float = Field(default=0.8, ge=0)
-    #: 用户仍在输入时最多再等多久；应大于 presence.push.typing_settle_seconds
+    #: 最后一条消息之后，用户仍在输入时最多再等多久；
+    #: 应大于 presence.push.typing_settle_seconds，否则输入状态还没推过来就超时了
     typing_grace_seconds: float = Field(default=8.0, ge=0)
     #: 等待期间轮询输入状态的间隔
     typing_poll_seconds: float = Field(default=0.4, gt=0)
