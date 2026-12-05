@@ -19,12 +19,15 @@ import argparse
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import cast
+from zoneinfo import ZoneInfo
 
 from agent.cosmos.world.trace import TraceRecord, read_traces
+from core.config import get_settings
 from core.logger import log
+from core.timeutil import local_timezone
 
 #: 单维度误差超过该值算「落空」；与校准器的代理标签保持一致
 HIGH_ERROR = 0.25
@@ -201,7 +204,7 @@ def write_rules(
     target.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, object] = {
         "schema_version": 1,
-        "generated_at": (generated_at or datetime.now(tz=UTC)).isoformat(),
+        "generated_at": (generated_at or datetime.now(local_timezone())).isoformat(),
         "trace_records": records,
         "rules": [rule.to_dict() for rule in rules],
     }
@@ -220,9 +223,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     window_days = cast("int", args.window_days)
     min_samples = cast("int", args.min_samples)
 
-    records = read_traces(trace_path, window_days=window_days)
+    now = datetime.now(ZoneInfo(get_settings().clock.tz))
+    records = read_traces(trace_path, window_days=window_days, now=now)
     rules = derive_rules(records, min_samples=min_samples)
-    write_rules(out_path, rules, records=len(records))
+    write_rules(out_path, rules, records=len(records), generated_at=now)
     log.info("证据规则提炼完成", 轨迹数=len(records), 规则数=len(rules), 输出=str(out_path))
     print(f"规则提炼完成：records={len(records)} rules={len(rules)} → {out_path}")
     for rule in rules:

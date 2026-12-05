@@ -39,7 +39,10 @@ service:
   stop_timeout: 30 # 单个服务 stop() 的超时秒数，必须为正数；null 表示不限制
 
 clock:
-  tz: Asia/Shanghai # 时钟服务的 IANA 时区名（如 Asia/Shanghai、UTC）；非法时区在启动期报错
+  # 全局时区（IANA 名，如 Asia/Shanghai、UTC）：时钟服务、日志时间戳、Aliya 落盘与
+  # 控制面握手共用。生命/记忆/世界归因等模块都从这里取，不要在代码里另写死时区；
+  # 非法时区在配置加载期报错。
+  tz: Asia/Shanghai
 
 # 文本向量化端点。与 llm 分开配：DeepSeek 没有 embedding 端点，两家通常不是同一个服务。
 # 没配 api_key 时只警告、健康检查 unhealthy，进程照常启动（不 fail fast）。

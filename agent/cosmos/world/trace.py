@@ -11,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
+from core.timeutil import local_timezone
+
 
 @dataclass(frozen=True, slots=True)
 class TraceRecord:
@@ -64,7 +66,7 @@ def read_traces(
 ) -> list[TraceRecord]:
     """读轨迹并按时间窗口过滤；坏行跳过，不阻断整体校准。"""
     trace_path = Path(path)
-    current = now or datetime.now(tz=UTC)
+    current = now or datetime.now(local_timezone())
     # 先按时间窗口粗过滤，再排序；窗口外的轨迹不参与本轮校准，
     # 避免旧阈值/旧模型的行为污染当前拟合。
     cutoff = current - timedelta(days=window_days)

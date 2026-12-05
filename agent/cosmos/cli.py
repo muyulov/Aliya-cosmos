@@ -188,7 +188,9 @@ async def run(settings: Settings, session_id: str = _DEFAULT_SESSION) -> None:
 def main() -> None:
     settings = get_settings()
     # 交互模式下终端只留 ERROR：INFO 照常完整写进日志文件
-    _ = setup_logging(settings.log, console_level="ERROR")
+    _ = setup_logging(
+        settings.log, console_level="ERROR", timezone=settings.clock.tz
+    )
     log.info(
         "cosmos 终端通道启动",
         face=faces.START,

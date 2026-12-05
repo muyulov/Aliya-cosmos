@@ -25,10 +25,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
+from zoneinfo import ZoneInfo
 
 from agent.cosmos.contracts import ActionKind
 from agent.cosmos.services.world_policy import ACTION_NAMES, ACTION_UTILITY
+from core.config import get_settings
 from core.logger import log
+from core.timeutil import local_timezone
 
 #: 少于这个样本数的行动保持手写先验，避免一两次偶然回应把权重带偏
 MIN_SAMPLES = 3
@@ -99,7 +102,7 @@ def read_outcomes(
     默认只看最近 14 天：远古数据继续参与会让权重长期被旧行为主导。
     """
     target = Path(path)
-    cutoff = (now or datetime.now(tz=UTC)) - timedelta(days=window_days)
+    cutoff = (now or datetime.now(local_timezone())) - timedelta(days=window_days)
     records: list[OutcomeRecord] = []
     seen: set[tuple[str, str, str, str]] = set()
     # 轮转后的 .1 里仍是最近 14 天内的数据，不能因为换文件就丢掉。
@@ -200,7 +203,7 @@ def write_action_weights(
     }
     payload: dict[str, object] = {
         "schema_version": 1,
-        "generated_at": (generated_at or datetime.now(tz=UTC)).isoformat(),
+        "generated_at": (generated_at or datetime.now(local_timezone())).isoformat(),
         "samples": sum(stat.samples for stat in summary.values()),
         "utilities": effective,
         "per_action": {action: stat.to_dict() for action, stat in summary.items()},
@@ -222,14 +225,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     min_samples = cast("int", args.min_samples)
     window_days = cast("int", args.window_days)
 
-    records = read_outcomes(outcomes_path, window_days=window_days)
+    now = datetime.now(ZoneInfo(get_settings().clock.tz))
+    records = read_outcomes(outcomes_path, window_days=window_days, now=now)
     summary = summarize_outcomes(records)
     utilities = derive_action_utility(
         summary,
         prior_strength=prior_strength,
         min_samples=min_samples,
     )
-    write_action_weights(out_path, summary, utilities, min_samples=min_samples)
+    write_action_weights(
+        out_path, summary, utilities, min_samples=min_samples, generated_at=now
+    )
     judged_total = sum(stat.samples for stat in summary.values())
     log.info(
         "行动结果归因完成",

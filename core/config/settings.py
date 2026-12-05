@@ -12,6 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Literal, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
@@ -89,6 +90,16 @@ class ClockSettings(BaseModel):
     """时钟服务配置。"""
 
     tz: str = "UTC"
+
+    @field_validator("tz")
+    @classmethod
+    def _validate_tz(cls, value: str) -> str:
+        """必须是可解析的 IANA 时区：坏值在配置加载期报错，不拖到服务启动。"""
+        try:
+            _ = ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"无法解析时区：{value}") from exc
+        return value
 
 
 class EmbeddingSettings(BaseModel):

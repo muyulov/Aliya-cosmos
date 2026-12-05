@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from core.logger import context, faces
 from core.logger.formatters import format_exception, format_json, format_line, format_tree
-from core.logger.setup import Log, log, setup_logging
+from core.logger.setup import Log, log, set_log_timezone, setup_logging
 from core.logger.sinks import LogFiles
 
 __all__ = [
@@ -33,5 +33,6 @@ __all__ = [
     "format_line",
     "format_tree",
     "log",
+    "set_log_timezone",
     "setup_logging",
 ]

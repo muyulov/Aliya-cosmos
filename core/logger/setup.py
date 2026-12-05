@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from datetime import tzinfo
 from pathlib import Path
 from types import FrameType, ModuleType
 from typing import override
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loguru import logger
 
@@ -25,6 +27,7 @@ import core.logger.context as context_module
 import core.logger.faces as faces_module
 from core.config import LogSettings, get_settings
 from core.logger.sinks import LogFiles, add_console_sink, add_file_sinks
+from core.logger.types import Record
 
 _INTERCEPTED_LOGGERS = (
     "sqlalchemy",
@@ -189,15 +192,58 @@ class InterceptHandler(logging.Handler):
         ).opt(depth=depth, exception=record.exc_info).log(level, record.getMessage())
 
 
+def _resolve_timezone(name: str | None) -> tzinfo | None:
+    """解析日志时区；未配置返回 None（跟随本机），非法值告警后同样跟本机。"""
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        log.warning("日志时区无法解析，按本机时区输出", 时区=name)
+        return None
+
+
+def _timezone_patcher(zone: tzinfo) -> Callable[[Record], None]:
+    """把每条记录的时间戳换算到指定时区；渲染层无需再关心时区。"""
+
+    def _patch(record: Record) -> None:
+        record["time"] = record["time"].astimezone(zone)
+
+    return _patch
+
+
+def _noop_patcher(_record: Record) -> None:
+    """清空时区时的替身。
+
+    loguru 的 `configure(patcher=None)` 只判 `is not None`，传 None 不会清除
+    上一次装的 patcher；必须换成一个空函数，才能让「不传时区 → 跟随本机」成立。
+    """
+
+
+def set_log_timezone(name: str | None) -> None:
+    """只切换日志时间戳的时区，不重建 sink。
+
+    供握手后对齐控制面时区；`None` 表示回到本机时区。
+    """
+    zone = _resolve_timezone(name)
+    _ = logger.configure(
+        patcher=_timezone_patcher(zone) if zone is not None else _noop_patcher
+    )
+
+
 def setup_logging(
     settings: LogSettings | None = None,
     *,
     console_level: str | None = None,
+    timezone: str | None = None,
 ) -> LogFiles:
     """装配日志，返回本次启动实际写入的文件。可重复调用，会先移除已有 sink。
 
     `console_level` 只覆盖控制台 sink 的级别；两个文件 sink 仍跟随配置，
     因此交互式入口能在终端里只看错误，完整 INFO 日志照常落盘。
+
+    `timezone` 是 IANA 时区名；入口传 `clock.tz` 时日志时间戳与业务时间统一，
+    不传则跟随本机。轮转按记录时间判断，因此也与这里的时区一致。
     """
     # 同上：显式判 None，避免配置模型定义 __bool__ / __len__ 后静默回退
     cfg = settings if settings is not None else get_settings().log
@@ -207,6 +253,9 @@ def setup_logging(
 
     add_console_sink(cfg, level=console_level)
     files = add_file_sinks(cfg)
+
+    # 每次装配都重设 patcher：上一条用例/上一次启动留下的时区不能带到本次。
+    set_log_timezone(timezone)
 
     _intercept_stdlib()
 
@@ -229,4 +278,4 @@ def _intercept_stdlib() -> None:
         target.propagate = False
 
 
-__all__ = ["InterceptHandler", "Log", "log", "setup_logging"]
+__all__ = ["InterceptHandler", "Log", "log", "set_log_timezone", "setup_logging"]

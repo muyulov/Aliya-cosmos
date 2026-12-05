@@ -1356,7 +1356,7 @@ class WorldBridgeService(Service):
         since_aliya = int((now - last_aliya).total_seconds()) if last_aliya else None
         return TimeSignal(
             now=now,
-            timezone=str(now.tzinfo or "UTC"),
+            timezone=self._clock.timezone,
             period=snapshot.fields.env.period,
             since_last_user_message_seconds=since_user,
             since_last_aliya_message_seconds=since_aliya,

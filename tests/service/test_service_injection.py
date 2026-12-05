@@ -6,7 +6,7 @@ from datetime import timedelta
 from typing import ClassVar, cast
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 import core.service.manager as manager_module
 from core.config import AppSettings, ClockSettings, Settings, get_settings
@@ -16,7 +16,6 @@ from core.service.manager import (
     ServiceContractError,
     ServiceManager,
     ServiceNotRegisteredError,
-    ServiceStartError,
 )
 from core.service.registry import build_manager
 
@@ -521,8 +520,11 @@ def test_时钟默认时区为_utc() -> None:
 
 
 async def test_运行中的时钟不再重复校验时区() -> None:
-    """幂等：已是 RUNNING 时 start() 直接返回，早退发生在 ZoneInfo 之前。"""
-    clock = ClockService(ClockSettings(tz="Not/AZone"))
+    """幂等：已是 RUNNING 时 start() 直接返回，早退发生在 ZoneInfo 之前。
+
+    配置校验会拦住非法值，这里用 model_construct 绕过它，专门验证早退路径。
+    """
+    clock = ClockService(ClockSettings.model_construct(tz="Not/AZone"))
     clock.state = ServiceState.RUNNING
 
     await clock.start()  # 非法时区也不该抛
@@ -540,16 +542,10 @@ async def test_时钟健康检查报出时区() -> None:
     assert status.extra["时区"] == "Asia/Shanghai"
 
 
-async def test_非法时区在启动期失败() -> None:
-    """时区解析放 start()：非法值在启动期 fail fast，不回落到 UTC 硬跑。"""
-    mgr = ServiceManager(Settings(clock=ClockSettings(tz="Not/AZone")))
-    mgr.register(ClockService)
-
-    with pytest.raises(ServiceStartError) as excinfo:
-        await mgr.start_all()
-
-    assert excinfo.value.label == "clock"
-    assert mgr.get(ClockService).state is ServiceState.FAILED
+def test_非法时区在配置期失败() -> None:
+    """时区在配置模型校验：坏值不拖到 start()，装配阶段就 fail fast。"""
+    with pytest.raises(ValidationError, match="无法解析时区"):
+        _ = ClockSettings(tz="Not/AZone")
 
 
 def test_容器把配置节点注入时钟服务() -> None:

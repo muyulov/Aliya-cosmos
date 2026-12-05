@@ -7,9 +7,10 @@ import contextlib
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Literal, cast
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from openai.types.chat import ChatCompletionMessageParam
 
@@ -47,7 +48,8 @@ from agent.cosmos.contracts.ship import load_ship
 from core.agent import MCPManager, SkillLibrary, Tool, ToolDefinitionError, ToolRegistry
 from core.config.settings import AgentAliyaSettings
 from core.llm import LLMService
-from core.logger import log
+from core.logger import log, set_log_timezone
+from core.timeutil import local_timezone
 
 type Phase = Literal["daily", "maintenance", "crisis", "rest"]
 
@@ -244,12 +246,17 @@ class AliyaRuntime:
         control: ControlPort,
         llm: LLMService,
         config: AgentAliyaSettings,
+        timezone: str | None = None,
         memory: MemoryStore | None = None,
     ) -> None:
         self._control: ControlPort = control
         self._llm: LLMService = llm
         self._config: AgentAliyaSettings = config
-        self._memory: MemoryStore = memory or MemoryStore(config.memory.dir)
+        #: 控制面不可用时的回退时区；正常路径一律用 control.now()。
+        self._tz: tzinfo = ZoneInfo(timezone) if timezone else local_timezone()
+        self._memory: MemoryStore = memory or MemoryStore(
+            config.memory.dir, now=self._now
+        )
         self._queue: asyncio.Queue[TurnContext] = asyncio.Queue(maxsize=32)
         #: 入站泵的落点：消费循环要对入站带超时等待，直接超时 await 异步生成器会把它关掉
         self._inbound_queue: asyncio.Queue[InboundEnvelope] = asyncio.Queue(maxsize=256)
@@ -305,6 +312,10 @@ class AliyaRuntime:
         if self._started:
             return
         _ = await self._control.handshake()
+        # 握手后以控制面时区为准：日志时间戳与业务时间在同一口径。
+        timezone = getattr(self._control, "timezone", None)
+        if isinstance(timezone, str) and timezone:
+            set_log_timezone(timezone)
         await self._prime_state()
         if self._config.memory.enabled:
             _ = self._memory.prune_turns(self._config.memory.max_turns)
@@ -346,7 +357,9 @@ class AliyaRuntime:
         )
         if self._config.life.enabled:
             self._life_store = ActivityStore(
-                self._config.memory.dir, energy_start=self._config.life.energy_start
+                self._config.memory.dir,
+                energy_start=self._config.life.energy_start,
+                now=self._now,
             )
             self._life_adapter = ShipAdapter(load_ship())
             self._life_planner = LifePlanner(
@@ -1682,7 +1695,7 @@ class AliyaRuntime:
             )
 
     def _now(self) -> datetime:
-        """优先用控制面校准过的时间；测试桩没有 `now` 时退回本地时间。"""
+        """优先用控制面校准过的时间；测试桩没有 `now` 时退回配置时区。"""
         provider = getattr(self._control, "now", None)
         if callable(provider):
             try:
@@ -1696,7 +1709,7 @@ class AliyaRuntime:
             else:
                 if isinstance(value, datetime):
                     return value
-        return datetime.now(UTC)
+        return datetime.now(self._tz)
 
     async def _ack(self, message_id: str) -> None:
         try:

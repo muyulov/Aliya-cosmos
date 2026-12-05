@@ -52,7 +52,7 @@ log:
 | `log.compression` | `zip` | 归档压缩方式 |
 | `service.start_timeout` | `30` | 单个服务 `start()` 的超时秒数，必须为正数；写 `null` 表示不限制 |
 | `service.stop_timeout` | `30` | 单个服务 `stop()` 的超时秒数，必须为正数；同上 |
-| `clock.tz` | `Asia/Shanghai` | 时钟服务的时区；代码内置默认 `UTC` |
+| `clock.tz` | `Asia/Shanghai` | 全局时区：时钟服务、日志时间戳、Aliya 落盘与控制面握手共用；代码内置默认 `UTC`，非法值在配置加载期报错 |
 
 `embedding` 是独立的向量化端点，与 llm 分开配（DeepSeek 没有 embedding 端点，两家通常不是同一个服务）：
 

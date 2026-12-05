@@ -49,17 +49,18 @@ from agent.cosmos.contracts.rpc import (
     parse_rpc_line,
 )
 from core.logger import log
+from core.timeutil import local_timezone
 
 CONTRACT_VERSION = "1.0"
 
 
-def _parse_timezone(name: str) -> tzinfo:
-    """解析握手里的时区名；非法或缺失时退回 UTC，不让时区问题拖垮连接。"""
+def _parse_timezone(name: str, fallback: tzinfo) -> tzinfo:
+    """解析 IANA 时区名；非法时退回 fallback，不让时区问题拖垮连接。"""
     try:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError):
-        log.warning("服务端时区无法解析，按 UTC 处理", 时区=name)
-        return UTC
+        log.warning("时区无法解析，沿用上一个时间来源", 时区=name, 回退=str(fallback))
+        return fallback
 
 
 class RemoteError(Exception):
@@ -79,6 +80,7 @@ class RemoteControl:
         socket_path: str,
         *,
         token: str,
+        timezone: str | None = None,
         request_timeout: float = 15.0,
         outbox_limit: int = 200,
     ) -> None:
@@ -100,9 +102,14 @@ class RemoteControl:
         self._closed: bool = False
         self._backoff_seconds: float = 1.0
         self._clock_offset: timedelta = timedelta(0)
-        self._server_timezone: str = "UTC"
+        #: 握手前的回退时区：优先用本地配置的 clock.tz，未配置时跟随本机。
+        self._server_tz: tzinfo = (
+            _parse_timezone(timezone, fallback=local_timezone())
+            if timezone
+            else local_timezone()
+        )
+        self._server_timezone: str = str(self._server_tz)
         #: 握手时确定的时区；now() 必须按它还原，否则跨时区会差几个小时。
-        self._server_tz: tzinfo = UTC
         self._read_task: asyncio.Task[None] | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
 
@@ -180,13 +187,20 @@ class RemoteControl:
             raise ConnectionError("控制面尚未握手")
         return self._capabilities
 
+    @property
+    def timezone(self) -> str:
+        """握手确定的 IANA 时区名；调用方据此对齐日志时间戳。"""
+        return self._server_timezone
+
     def now(self) -> datetime:
         """按握手时校准的偏移与服务端时区返回当前时间。
 
-        只回偏移不回时区，会让 `now().hour` 永远是 UTC：东八区下午两点会被当成
-        早上六点，主动时段的判断也跟着错。
+        偏移用本机钟与服务端时间求差，再用服务端时区还原墙钟，`now().hour`
+        才是服务端时区里的钟点（主动时段的判断依赖它）。
         """
-        return (datetime.now(UTC) + self._clock_offset).astimezone(self._server_tz)
+        return (datetime.now().astimezone() + self._clock_offset).astimezone(
+            self._server_tz
+        )
 
     async def call(self, method: str, params: dict[str, object]) -> object:
         if not self._connected:
@@ -232,9 +246,9 @@ class RemoteControl:
         server_time = message.server_time
         if server_time.tzinfo is None:
             server_time = server_time.replace(tzinfo=UTC)
-        self._clock_offset = server_time.astimezone(UTC) - datetime.now(UTC)
-        self._server_timezone = message.timezone
-        self._server_tz = _parse_timezone(message.timezone)
+        self._clock_offset = server_time - datetime.now().astimezone()
+        self._server_tz = _parse_timezone(message.timezone, fallback=self._server_tz)
+        self._server_timezone = str(self._server_tz)
         log.debug(
             "控制面握手完成",
             合约版本=CONTRACT_VERSION,
@@ -485,7 +499,7 @@ class RemoteControl:
         if self._presence is not None:
             return self._presence
         return PresenceSnapshot(
-            captured_at=datetime.now(UTC),
+            captured_at=self.now(),
             readable=ReadablePresence(summary="暂时看不到状态", tone="unknown"),
         )
 

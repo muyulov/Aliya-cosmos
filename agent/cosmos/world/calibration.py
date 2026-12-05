@@ -19,14 +19,17 @@ import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import cast
+from zoneinfo import ZoneInfo
 
 from agent.cosmos.world.classifier import FEATURE_NAMES, TriggerClassifier
 from agent.cosmos.world.trace import TraceRecord, read_traces
+from core.config import get_settings
 from core.logger import log
+from core.timeutil import local_timezone
 
 #: 相邻两轮超过这个间隔就不当作同一段因果
 MAX_PAIR_GAP_SECONDS = 3600.0
@@ -80,7 +83,7 @@ def calibrate(
     """读轨迹并产出温度、阈值、触发统计与分类器权重。"""
     records = read_traces(trace_path, window_days=window_days, now=now)
     pairs, source = _label_pairs(records, label_error, min_samples)
-    current = now or datetime.now(tz=UTC)
+    current = now or datetime.now(local_timezone())
     if not pairs:
         log.warning(
             "没有可用于校准的轨迹样本，返回默认参数",
@@ -331,6 +334,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         window_days=window_days,
         min_samples=min_samples,
         label_error=label_error,
+        # 与运行时同一来源；不从主机时区猜。
+        now=datetime.now(ZoneInfo(get_settings().clock.tz)),
     )
     _write_report(out, report)
     if model_out:

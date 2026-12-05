@@ -17,7 +17,7 @@ async def run(config_path: Path | None = None) -> None:
     if config_path is not None and not Path(config_path).is_file():
         raise SystemExit(f"配置文件不存在：{config_path}")
     settings = load_settings(config_path or CONFIG_FILE)
-    _ = setup_logging(settings.log)
+    _ = setup_logging(settings.log, timezone=settings.clock.tz)
     log.info(
         "Aliya 配置已加载",
         face=faces.START,
@@ -31,7 +31,11 @@ async def run(config_path: Path | None = None) -> None:
         log.error("缺少控制面令牌，无法启动", 环境变量=settings.agent.control.token_env)
         raise SystemExit("缺少控制面令牌")
 
-    control = RemoteControl(settings.agent.control.socket_path, token=token)
+    # 时区只有一个来源：配置里的 clock.tz。握手后以控制面回报的为准。
+    timezone = settings.clock.tz
+    control = RemoteControl(
+        settings.agent.control.socket_path, token=token, timezone=timezone
+    )
     # LLM 端点按配置建客户端；没配 api_key 只警告，调用时才报错。
     llm = LLMService(settings.llm)
     await llm.start()
@@ -42,6 +46,7 @@ async def run(config_path: Path | None = None) -> None:
             control=control,
             llm=llm,
             config=settings.agent.aliya,
+            timezone=timezone,
         )
         await runtime.start()
         log.info(

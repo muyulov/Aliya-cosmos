@@ -14,6 +14,8 @@ log.info("用户回合已入队", 参与者="qq:6329133635628374381", 已取消�
 2026-08-27 23:09:52 [I] dispatcher.py:42 (^_^)/ 用户回合已入队 | 参与者=qq:6329133635628374381 | 已取消旧计划=0
 ```
 
+时间戳跟随入口传入的 `clock.tz`：`core.main` / `agent.cosmos.app` / `agent.aliya.app` 都会把配置里的全局时区交给 `setup_logging(timezone=...)`，未传时跟随本机时区；按天轮转也按这个时间判断。
+
 `log.layout: tree` 换成缩进树，人读更清楚：
 
 ```text
@@ -56,7 +58,7 @@ with log.context(会话="qq:123"):
        KeyError: 'item_id'
 ```
 
-日志文件有两个：`logs/cosmos-main-<启动时间戳>.log`（跟随 `log.level`）与 `logs/cosmos-error-<启动时间戳>.log`（固定 ERROR 级），均按天轮转。文件名默认带 `{time}` 模板，**每次启动写一组独立文件**，两次启动的内容不会混在一起；`setup_logging()` 返回的 `LogFiles(app=…, error=…)` 就是本次实际写入的路径。
+日志文件有两个：`logs/cosmos-main-<启动时间戳>.log`（跟随 `log.level`）与 `logs/cosmos-error-<启动时间戳>.log`（固定 ERROR 级），均按天轮转。文件名默认带 `{time}` 模板，**每次启动写一组独立文件**，两次启动的内容不会混在一起；`setup_logging()` 返回的 `LogFiles(app=…, error=…)` 就是本次实际写入的路径。注意：文件名与归档名由 loguru 按**主机时区**生成，而条目时间戳与轮转边界跟随 `clock.tz`；两者跨时区部署时可能差一天。
 
 保留 `{…}` 占位符不只是为了命名：loguru 的 `retention` 靠它识别同族文件，改成固定名（`app.log`）后旧文件将永远清不掉。
 

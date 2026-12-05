@@ -18,7 +18,7 @@ from core.main import run
 
 def main() -> None:
     settings = get_settings()
-    _ = setup_logging(settings.log)
+    _ = setup_logging(settings.log, timezone=settings.clock.tz)
     log.info(
         "cosmos 启动中",
         face=faces.START,

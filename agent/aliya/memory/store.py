@@ -6,13 +6,14 @@ import contextlib
 import json
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
 from core.logger import log
+from core.timeutil import local_timezone
 
 #: 记忆类型：决定落到哪个 JSON 文件，同时也是 remember 工具的枚举约束。
 MemoryKind = Literal["anchor", "open_topic", "unspoken", "fact"]
@@ -60,10 +61,19 @@ class Intent:
         return self.due_at <= now
 
 
+def _local_now() -> datetime:
+    """本机时区的当前时间；仅在调用方未注入时间来源时使用。"""
+    return datetime.now(local_timezone())
+
+
 class MemoryStore:
-    def __init__(self, root: str | Path) -> None:
+    def __init__(
+        self, root: str | Path, *, now: Callable[[], datetime] | None = None
+    ) -> None:
         self._dir: Path = Path(root)
         self._dir.mkdir(parents=True, exist_ok=True)
+        #: 时间来源由调用方注入（生产走控制面校准，测试可给固定时间）。
+        self._now: Callable[[], datetime] = now or _local_now
         self._user_ids: set[str] | None = None
         #: 已答复的消息 id；合并回合里前面几条没有 `:reply` 前缀，需要显式记账。
         self._answered_ids: list[str] | None = None
@@ -85,7 +95,7 @@ class MemoryStore:
             "role": role,
             "text": text,
             "session_id": session_id,
-            "at": at or datetime.now(UTC).isoformat(),
+            "at": at or self._now().isoformat(),
         }
         with (self._dir / "turns.jsonl").open("a", encoding="utf-8") as handle:
             _ = handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -357,7 +367,7 @@ class MemoryStore:
         entry = {
             "text": note,
             "due_at": due_at.isoformat(),
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": self._now().isoformat(),
         }
         # 同一句话重复安排视为改期，避免重复叮嘱把意图堆满。
         for index, item in enumerate(items):
@@ -393,6 +403,8 @@ class MemoryStore:
             except ValueError:
                 continue
             if due_at.tzinfo is None:
+                # 旧数据没带时区；历史写入端用的是 UTC，兼容口径必须固定，
+                # 不能随运行期注入的时间来源漂移。
                 due_at = due_at.replace(tzinfo=UTC)
             intents.append(Intent(text=text, due_at=due_at))
         intents.sort(key=lambda intent: intent.due_at)

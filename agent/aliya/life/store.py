@@ -5,27 +5,42 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import cast
 
 from loguru import logger
 
 from agent.aliya.life.models import ActivityState
+from core.timeutil import local_timezone
 
 STATE_FILE = "activity.json"
 LOG_FILE = "activity.jsonl"
 
 
+def _local_now() -> datetime:
+    """本机时区的当前时间；仅在调用方未注入时间来源时使用。"""
+    return datetime.now(local_timezone())
+
+
 class ActivityStore:
     """`activity.json` 存当前状态，`activity.jsonl` 存已完成流水。"""
 
-    def __init__(self, root: str | Path, *, energy_start: float = 0.8) -> None:
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        energy_start: float = 0.8,
+        now: Callable[[], datetime] | None = None,
+    ) -> None:
         self._dir: Path = Path(root)
         self._dir.mkdir(parents=True, exist_ok=True)
         self._path: Path = self._dir / STATE_FILE
         self._log_path: Path = self._dir / LOG_FILE
         self._energy_start: float = energy_start
+        #: 时间来源由调用方注入（生产走控制面校准，测试可给固定时间）。
+        self._now: Callable[[], datetime] = now or _local_now
         self._lock: asyncio.Lock = asyncio.Lock()
 
     async def load(self) -> ActivityState:
@@ -35,7 +50,7 @@ class ActivityStore:
     def _load_unlocked(self) -> ActivityState:
         if not self._path.exists():
             return ActivityState(
-                energy=self._energy_start, updated_at=datetime.now(UTC)
+                energy=self._energy_start, updated_at=self._now()
             )
         try:
             raw = self._path.read_text(encoding="utf-8")
@@ -44,7 +59,7 @@ class ActivityStore:
             logger.warning("活动状态损坏，备份后重建", 原因=str(exc))
             self._backup_broken()
             return ActivityState(
-                energy=self._energy_start, updated_at=datetime.now(UTC)
+                energy=self._energy_start, updated_at=self._now()
             )
 
     def _backup_broken(self) -> None:
@@ -56,7 +71,7 @@ class ActivityStore:
             logger.warning("活动状态备份失败，直接重建", 原因=str(exc))
 
     async def save(self, state: ActivityState) -> None:
-        state.updated_at = datetime.now(UTC)
+        state.updated_at = self._now()
         payload = state.model_dump_json(indent=2, ensure_ascii=False)
         async with self._lock:
             tmp = self._path.with_suffix(".json.tmp")

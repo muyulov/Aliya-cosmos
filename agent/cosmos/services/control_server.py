@@ -295,7 +295,7 @@ class ControlServerService(Service):
                     id=message.id,
                     result={
                         "server_time": self._clock.now().isoformat(),
-                        "timezone": str(self._clock.now().tzinfo),
+                        "timezone": self._clock.timezone,
                     },
                 ),
             )

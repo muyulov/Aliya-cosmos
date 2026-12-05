@@ -7,7 +7,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import pytest
 from loguru import logger
@@ -15,6 +15,9 @@ from loguru import logger
 from core.config import LogSettings
 from core.logger import setup_logging
 from core.logger.setup import InterceptHandler
+
+if TYPE_CHECKING:
+    from loguru import Message
 
 
 @pytest.fixture(autouse=True)
@@ -58,6 +61,39 @@ def _sink_count() -> int:
 def test_装配三个_sink(tmp_path: Path) -> None:
     _ = setup_logging(_cfg(tmp_path))
     assert _sink_count() == 3
+
+
+def test_日志时区随装配切换并可回到本机(tmp_path: Path) -> None:
+    """回归：loguru 的 `patcher=None` 不会清 patcher，再装配必须换回空实现。"""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from core.logger import log
+
+    local_offset = datetime.now().astimezone().utcoffset()
+    # 选一个与主机不同的时区，才能区分「上一次的 patcher 还在」与「已回到本机」
+    zone_name = (
+        "Pacific/Kiritimati"
+        if local_offset != timedelta(hours=14)
+        else "Pacific/Midway"
+    )
+    zone = ZoneInfo(zone_name)
+    captured: list[datetime] = []
+
+    def capture(message: Message) -> None:
+        captured.append(message.record["time"])
+
+    _ = setup_logging(_cfg(tmp_path), timezone=zone_name)
+    handler = logger.add(capture, format="{message}")
+    log.info("第一次")
+    _ = logger.remove(handler)
+    assert captured[-1].utcoffset() == zone.utcoffset(captured[-1])
+
+    _ = setup_logging(_cfg(tmp_path))
+    handler = logger.add(capture, format="{message}")
+    log.info("第二次")
+    _ = logger.remove(handler)
+    assert captured[-1].utcoffset() == local_offset
 
 
 def test_普通信息只进主日志(tmp_path: Path) -> None:

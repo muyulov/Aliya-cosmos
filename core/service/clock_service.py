@@ -26,7 +26,10 @@ class ClockService(Service):
 
     @override
     async def start(self) -> None:
-        """校验时区可解析：非法时区在启动期 fail fast，而不是等第一次取值。
+        """兜底校验时区可解析。
+
+        配置层已在加载期拦住非法值；这里覆盖直接构造/注入配置的场景，
+        确保非法时区在服务启动期就暴露，而不是等第一次取值。
 
         只校验不缓存：zoneinfo 内部有缓存，now() 每次取时区开销可忽略，
         这样 now() 也就不依赖 start() 是否跑过。
@@ -41,6 +44,11 @@ class ClockService(Service):
         status = await super().health()
         status.extra["时区"] = self._config.tz
         return status
+
+    @property
+    def timezone(self) -> str:
+        """配置的 IANA 时区名；跨进程契约直接用它，不从 tzinfo 反推。"""
+        return self._config.tz
 
     def now(self) -> datetime:
         """当前时间（配置时区）。"""
