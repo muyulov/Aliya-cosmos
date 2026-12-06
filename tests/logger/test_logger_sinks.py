@@ -435,7 +435,10 @@ def test_stacklevel_把来源落在包装层的调用者(tmp_path: Path) -> None
         log.stacklevel().info("经包装层")
 
     files = setup_logging(_cfg(tmp_path))
-    line = inspect.currentframe().f_lineno + 1
+    # currentframe() 的类型是 FrameType | None，断言只为收窄类型
+    frame = inspect.currentframe()
+    assert frame is not None
+    line = frame.f_lineno + 1
     wrapper()
     logger.remove()
 
