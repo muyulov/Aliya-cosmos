@@ -264,12 +264,12 @@ Aliya 主动发起对话（对应游戏里 Aliya 在玩家离线时因睡不着�
 | 策略 | 默认 | 行为 |
 | --- | --- | --- |
 | 最小间隔 | 3600s | 间隔内已发过主动消息则拒绝，回执 `reason="too_frequent"` |
-| 每小时预算 | 2 条 | 普通建议超出拒绝，回执 `reason="hourly_limit"`；`urgency >= 0.8` 可突破 |
-| 每日上限 | 6 条 | 硬上限，`urgency` 也不能突破；超出回执 `reason="daily_limit"` |
 | 免打扰时段 | 空（默认不设） | 配了才生效：时段内进延迟队列，结束后投递，不丢弃 |
 | 未回应降频 | 连续 2 条无回应后间隔 ×2 | 防止刷屏；最多放大到 `max_backoff_multiplier` |
 | 用户正在输入 | 暂缓 | 延迟到输入结束后 10s |
 | 用户刚发消息 | 5s 内取消待发 | 避免「Aliya 的自言自语」与用户消息撞车 |
+
+**不设每日/每小时数量上限**：节奏只由最小间隔与未回应退避控制。真实关系里她不会因为「今天已经说了四句」就闭嘴，限额会让主动行为显出机器味。
 
 免打扰默认不设，是刻意的：人设里她会失眠、会熬夜刷信息、会在睡不着时找人说话。默认禁掉深夜，等于删掉了她一半的主动动机。要不要设、设到几点，交给部署方与用户，不写死在默认值里。
 
@@ -278,9 +278,7 @@ Aliya 主动发起对话（对应游戏里 Aliya 在玩家离线时因睡不着�
 ```python
 class ProactiveReceipt(BaseModel):
     accepted: bool
-    reason: Literal[
-        "ok", "too_frequent", "daily_limit", "hourly_limit", "quiet_hours", "user_active"
-    ] | None
+    reason: Literal["ok", "too_frequent", "quiet_hours", "user_active"] | None
     deliver_after: datetime | None     # 延迟投递时间
 ```
 
@@ -321,9 +319,7 @@ class TerminalService(Service):
     async def ingest(self, message: TerminalMessage) -> InboundEnvelope: ...
     async def deliver(self, text: str, *, kind: MessageKind = "chat") -> None: ...
     async def notify(self, text: str, *, dispatch_id: str | None = None) -> ProactiveReceipt: ...
-    async def send_proactive(
-        self, text: str, *, urgency: float = 0.5
-    ) -> ProactiveReceipt: ...
+    async def send_proactive(self, text: str) -> ProactiveReceipt: ...
     async def report_presence(self, signal: PresenceInput) -> PresenceSnapshot: ...
     async def note_link_heartbeat(self) -> None: ...
     def history_pattern(self, *, window_days: int | None = None) -> HistoryPattern: ...
@@ -335,7 +331,7 @@ class TerminalService(Service):
 | `ingest()` | 用户 → Aliya | 同步返回信封，内部完成状态采集与上下文组装，不做意图分类 |
 | `deliver()` | Aliya → 用户 | 用户正在对话时的直接回应，不受节流 |
 | `notify()` | Aliya → 用户 | 进展通知，受免打扰策略约束 |
-| `send_proactive()` | Aliya → 用户 | 主动发起，受 7.3 全部策略约束；`urgency >= 0.8` 只可突破小时预算 |
+| `send_proactive()` | Aliya → 用户 | 主动发起，受 7.3 全部策略约束 |
 | `report_presence()` | 通道 → cosmos | 上报在线/输入/设备状态；不经过 Aliya |
 | `note_link_heartbeat()` | 通道 → cosmos | 刷新链路心跳，必要时从 down/unstable 恢复 |
 | `history_pattern()` | cosmos → 世界推理 | 按天聚合画像；`window_days` 缺省用 `proactive.history_window_days` |
@@ -426,7 +422,7 @@ class TerminalService(Service):
 
 ### 11.5 打扰预算与历史画像
 
-- 每小时预算按「当天该小时已发主动消息数」计算，普通建议用完即拒；`urgency >= 0.8` 只突破小时预算，每日上限仍然有效。
+- 不设每小时/每日打扰预算；主动消息频率由最小间隔与未回应退避决定。
 - 每次用户发言、Aliya 发言、主动消息发送/回复都会按天计数，写入 `data/state/terminal_stats.json`，不保存消息正文。
 - `history_pattern()` 从统计派生活跃小时、典型会话时长、响应延迟中位数、主动消息发送与回复数，供世界推理使用。
 - 「有回应」的判定窗口是 `reply_window_minutes`（默认 30 分钟）；超过窗口的回话不计入回复率。
@@ -450,8 +446,6 @@ class TerminalService(Service):
       proactive:
         enabled: true
         min_interval_seconds: 3600
-        daily_limit: 6
-        hourly_limit: 2
         history_window_days: 14
         reply_window_minutes: 30
 ```

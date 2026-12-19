@@ -261,8 +261,8 @@ sequenceDiagram
     W->>W: 证据接地 + 温度校准 + 信念更新 + EFE + 缓存
     W-->>A: world.inference
     Note over A: 结合状态与未收尾话题<br/>判断：可以发，不等回复
-    A->>T: send_proactive("害，突然想起…", urgency=0.4)
-    T->>T: 节流检查：最小间隔 / 小时预算 / 每日上限 / 免打扰 / 输入中
+    A->>T: send_proactive("害，突然想起…")
+    T->>T: 节流检查：最小间隔 / 未回应退避 / 免打扰 / 输入中
     T-->>A: ProactiveReceipt(accepted, ok)
     T->>U: 投递（离线则进客户端待收队列）
     Note over T: 用户 5 秒内发言 → user.active 并取消未发出的消息
@@ -308,8 +308,8 @@ sequenceDiagram
 | cosmos 看到建议就自动发消息 | cosmos 只转发；发不发是 Aliya 的决定 |
 | 把 `action_windows` 当指令执行 | 它是参考信息，没有执行语义 |
 | 世界推理直接拿用户消息原文 | 只给聚合信号；`basis` 里也不能出现原文 |
-| 主动消息被节流时静默丢弃 | 返回 `ProactiveReceipt`，Aliya 可据此决定改时间或提高 urgency |
-| 把普通建议标成高 urgency 绕过预算 | 只有真正紧急的窗口才用 `urgency >= 0.8`；每日上限始终有效 |
+| 主动消息被节流时静默丢弃 | 返回 `ProactiveReceipt`，Aliya 可据此决定改时间 |
+| 把普通建议当紧急提醒插队 | 主动消息没有紧急度通道，节流只看最小间隔、免打扰与未回应退避 |
 | 用户刚发消息就发出待发的主动消息 | `user.active` → 5s 窗口内取消 |
 | 离线就一律不发 | 节流策略与离线与否解耦；离线可以留言，只是不期待即时回复 |
 

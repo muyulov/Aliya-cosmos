@@ -60,7 +60,6 @@ class _DayStats:
     hours: list[int] = field(default_factory=list)
     latency_sum: float = 0.0
     latency_count: int = 0
-    proactive_hours: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -73,7 +72,6 @@ class _DayStats:
             "hours": list(self.hours),
             "latency_sum": self.latency_sum,
             "latency_count": self.latency_count,
-            "proactive_hours": dict(self.proactive_hours),
         }
 
     @classmethod
@@ -83,15 +81,6 @@ class _DayStats:
             [_as_int(item) for item in cast("list[object]", raw_hours)]
             if isinstance(raw_hours, list)
             else []
-        )
-        raw_proactive = data.get("proactive_hours")
-        proactive_hours = (
-            {
-                str(key): _as_int(value)
-                for key, value in cast("dict[str, object]", raw_proactive).items()
-            }
-            if isinstance(raw_proactive, dict)
-            else {}
         )
         return cls(
             date=date,
@@ -104,7 +93,6 @@ class _DayStats:
             hours=hours,
             latency_sum=_as_float(data.get("latency_sum")),
             latency_count=_as_int(data.get("latency_count")),
-            proactive_hours=proactive_hours,
         )
 
 
@@ -172,8 +160,6 @@ class TerminalService(Service):
         self._awaiting_proactive_reply: bool = False
         self._last_aliya_at: datetime | None = None
         self._stats: dict[str, _DayStats] = {}
-        self._proactive_count: int = 0
-        self._proactive_date: str = ""
         self._proactive_unanswered: int = 0
         self._pending_proactive: asyncio.TimerHandle | None = None
         self._pending_proactive_at: datetime | None = None
@@ -198,7 +184,6 @@ class TerminalService(Service):
             return
         self._active = True
         self._state_dir.mkdir(parents=True, exist_ok=True)
-        self._load_proactive()
         self._load_stats()
         self._load_inbound_dedupe()
         _ = self._spawn(self._link_loop())
@@ -601,26 +586,17 @@ class TerminalService(Service):
         await self.deliver(text, session_id=self._last_session_id, kind="progress")
         return ProactiveReceipt(accepted=True, reason="ok")
 
-    async def send_proactive(self, text: str, *, urgency: float = 0.5) -> ProactiveReceipt:
-        """主动发起对话：最小间隔、每小时/每日上限、免打扰、未回应降频。
+    async def send_proactive(self, text: str) -> ProactiveReceipt:
+        """主动发起对话：最小间隔、免打扰、未回应降频。
 
-        `urgency` ≥ 0.8 时可以突破小时预算（仍受每日上限约束），用于极少数
-        真正紧急的窗口；普通建议按预算排队/丢弃。
+        不设每日/每小时数量上限：节奏只由 `min_interval_seconds` 与未回应退避
+        决定。
         """
         now = self._clock.now()
         if not self._proactive_config.enabled:
             return ProactiveReceipt(accepted=False)
         if self._link == "down" and self._config.cosmos.link.suppress_proactive_when_down:
             return ProactiveReceipt(accepted=False)
-
-        self._roll_proactive_date(now)
-        if self._proactive_count >= self._proactive_config.daily_limit:
-            return ProactiveReceipt(accepted=False, reason="daily_limit")
-
-        hourly_limit = self._proactive_config.hourly_limit
-        hour_count = self._stats_day(now).proactive_hours.get(str(now.hour), 0)
-        if hourly_limit and hour_count >= hourly_limit and urgency < 0.8:
-            return ProactiveReceipt(accepted=False, reason="hourly_limit")
 
         if self._last_proactive_at is not None:
             interval = self._effective_interval()
@@ -715,20 +691,11 @@ class TerminalService(Service):
         multiplier = min(2, self._proactive_config.max_backoff_multiplier)
         return base * multiplier
 
-    def _roll_proactive_date(self, now: datetime) -> None:
-        today = now.date().isoformat()
-        if today != self._proactive_date:
-            self._proactive_date = today
-            self._proactive_count = 0
-
     async def _proactive_deliver(self, text: str) -> None:
         now = self._clock.now()
         self._last_proactive_at = now
-        self._roll_proactive_date(now)
-        self._proactive_count += 1
         self._proactive_unanswered += 1
         self._record_proactive_sent(now)
-        self._persist_proactive()
         await self.deliver(text, session_id=self._last_session_id, kind="chat")
 
     def _schedule_delivery(
@@ -791,38 +758,6 @@ class TerminalService(Service):
                     target += timedelta(days=1)
                 return target
         return None
-
-    # ---------- 计数持久化 ----------
-
-    def _proactive_path(self) -> Path:
-        return self._state_dir / "proactive.json"
-
-    def _load_proactive(self) -> None:
-        path = self._proactive_path()
-        try:
-            payload = cast("object", json.loads(path.read_text(encoding="utf-8")))
-        except FileNotFoundError:
-            return
-        except (OSError, json.JSONDecodeError) as exc:
-            self.log.warning("主动消息计数读取失败", 路径=str(path), 原因=str(exc))
-            return
-        if not isinstance(payload, dict):
-            return
-        data = cast("dict[str, object]", payload)
-        count = data.get("count")
-        date = data.get("date")
-        self._proactive_count = count if isinstance(count, int) else 0
-        self._proactive_date = date if isinstance(date, str) else ""
-
-    def _persist_proactive(self) -> None:
-        payload = {"date": self._proactive_date, "count": self._proactive_count}
-        try:
-            self._state_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self._proactive_path().with_suffix(".tmp")
-            _ = tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, self._proactive_path())
-        except OSError as exc:
-            self.log.warning("主动消息计数写盘失败", 原因=str(exc))
 
     # ---------- 历史画像 ----------
 
@@ -892,8 +827,6 @@ class TerminalService(Service):
     def _record_proactive_sent(self, now: datetime) -> None:
         day = self._stats_day(now)
         day.proactive_sent += 1
-        key = str(now.hour)
-        day.proactive_hours[key] = day.proactive_hours.get(key, 0) + 1
         self._last_proactive_day = day.date
         self._awaiting_proactive_reply = True
         self._persist_stats()

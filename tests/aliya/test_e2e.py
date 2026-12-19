@@ -63,7 +63,7 @@ class FakeControl:
         self.delivered.append(text)
         return ProactiveReceipt(accepted=True, reason="ok")
 
-    async def send_proactive(self, text: str, *, urgency: float = 0.5) -> ProactiveReceipt:
+    async def send_proactive(self, text: str) -> ProactiveReceipt:
         self.proactive.append(text)
         self.delivered.append(text)
         return ProactiveReceipt(accepted=True, reason="ok")

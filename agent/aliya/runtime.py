@@ -7,7 +7,9 @@ import contextlib
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from datetime import datetime, timedelta, tzinfo
+from random import Random
 from typing import Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -64,6 +66,11 @@ _MAX_DEFER_MINUTES = 24 * 60
 _INTENT_RETRY_MINUTES = 30
 #: 注入上下文的最近事实条数；事实只写不读，等于没记。
 _FACTS_IN_CONTEXT = 8
+#: 无 `prefer_when` 时的兜底理由文案；有配置时直接用条件原文。
+_REASON_TEXT = {
+    "long_gap": "对方很久没说话",
+    "default_speak": "就是想说话",
+}
 _EVENT_TOPICS = [
     "agent.progress",
     "agent.result",
@@ -113,10 +120,20 @@ def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _gap_seconds(now: datetime, at: datetime | None) -> float:
+    """时差秒数；naive 与 aware 混用时按「很久」处理，别让整轮巡检抛错。"""
+    if at is None:
+        return float("inf")
+    try:
+        return max(0.0, (now - at).total_seconds())
+    except TypeError:
+        return float("inf")
+
+
 def _gap_text(now: datetime, last_user_at: datetime | None) -> str:
-    if last_user_at is None:
+    seconds = _gap_seconds(now, last_user_at)
+    if seconds == float("inf"):
         return "很久"
-    seconds = max(0.0, (now - last_user_at).total_seconds())
     if seconds < 3600:
         return f"{max(1, int(seconds // 60))} 分钟"
     if seconds < 86400:
@@ -268,7 +285,12 @@ class AliyaRuntime:
         self._ticker: asyncio.Task[None] | None = None
         self._consumers: list[asyncio.Task[None]] = []
         self._seen: set[str] = set()
+        #: 供 wait_idle 观察的全局当前回合；并发 worker 下只代表「某一个在跑」。
         self._current_turn: TurnContext | None = None
+        #: 工具调用所属回合；按 asyncio task 隔离，活动回合不会串到用户回合上。
+        self._turn_var: ContextVar[TurnContext | None] = ContextVar(
+            "aliya_turn", default=None
+        )
         self._presence: ReadablePresence | None = None
         self._desktop: DesktopSnapshot | None = None
         self._world: WorldInference | None = None
@@ -286,7 +308,9 @@ class AliyaRuntime:
         self._last_session_id: str = ""
         self._task_count: int = 0
         self._crisis: bool = False
-        self._initiative: Initiative = Initiative(config.initiative)
+        #: 巡检与主动间隔的抖动来源；测试可白盒替换成固定种子。
+        self._rng: Random = Random()
+        self._initiative: Initiative = Initiative(config.initiative, rng=self._rng)
         self._preference_gate: PreferenceGate = PreferenceGate(config.initiative.prefer_when)
         self._runner: TurnRunner | None = None
         self._proactive_runner: TurnRunner | None = None
@@ -570,17 +594,19 @@ class AliyaRuntime:
         """工具面读取的时间；与主动判断共用控制面校准过的来源。"""
         return self._now()
 
+    def _turn_for_tools(self) -> TurnContext | None:
+        """工具调用属于哪个回合：优先取当前 task 的上下文，测试可直接塞字段。"""
+        return self._turn_var.get() or self._current_turn
+
     async def send(self, text: str) -> None:
-        turn = self._current_turn
+        turn = self._turn_for_tools()
         if turn is None:
             await self._deliver(text, self._last_session_id)
             return
-        was_sent = turn.sent
+        # 主动计数在 `_send_for_turn` 里统一记一次；这里再记会重复放大退避。
         accepted = await turn.send(text)
         if not accepted:
             raise RuntimeError("现在发不出去")
-        if turn.proactive and not was_sent:
-            self._initiative.record_proactive(self._now())
 
     async def describe_desktop(self) -> str:
         snapshot = await self._control.describe_desktop()
@@ -736,7 +762,7 @@ class AliyaRuntime:
         """把下一次主动开口往后推；主动回合里同时让本回合静默。"""
         minutes = max(1, min(minutes, _MAX_DEFER_MINUTES))
         self._defer_until = self._now() + timedelta(minutes=minutes)
-        turn = self._current_turn
+        turn = self._turn_for_tools()
         if turn is not None and turn.proactive:
             turn.silent = True
         log.info("主动开口已延后", 分钟=minutes, 原因=reason or "-")
@@ -1088,6 +1114,8 @@ class AliyaRuntime:
         while True:
             turn = await self._life_queue.get()
             succeeded = False
+            # 活动回合与用户回合并发：工具发送要拿到自己的 turn，不能读共享字段。
+            token = self._turn_var.set(turn)
             try:
                 if self._activity_runner is None:
                     raise RuntimeError("活动回合执行器未初始化")
@@ -1099,6 +1127,7 @@ class AliyaRuntime:
             except Exception as exc:
                 log.warning("活动回合失败，状态机照常推进", 原因=str(exc))
             finally:
+                self._turn_var.reset(token)
                 self._life_queue.task_done()
                 await self._mark_activity_turn_done(turn.activity_id if succeeded else None)
                 await self._publish_context()
@@ -1126,6 +1155,7 @@ class AliyaRuntime:
                     self._queue.task_done()
                     continue
             self._current_turn = turn
+            turn_token = self._turn_var.set(turn)
             turn.memory = self._compose_memory(turn.memory)
             started = time.monotonic()
             log.debug(
@@ -1157,6 +1187,11 @@ class AliyaRuntime:
             finally:
                 # task_done 必须最先执行：后续清理失败不能把 queue.join() 卡死。
                 self._queue.task_done()
+                if turn.proactive and not turn.sent and not turn.canceled:
+                    # 跑了整整一个回合却没开口（沉默、失败或被通道拒绝）：
+                    # 记一次空转，别让下一轮巡检马上为同一个动机再烧一次调用。
+                    self._initiative.record_silence(self._now())
+                self._turn_var.reset(turn_token)
                 self._current_turn = None
                 try:
                     if self._config.memory.enabled and turn.replies:
@@ -1214,7 +1249,9 @@ class AliyaRuntime:
     async def _run_ticker(self) -> None:
         while not self._closed.is_set():
             try:
-                _ = await asyncio.wait_for(self._closed.wait(), timeout=self._tick_interval())
+                # 巡检也带抖动：避免每天都恰好在同一分钟判断，像定时任务。
+                timeout = self._tick_interval() * self._rng.uniform(0.85, 1.15)
+                _ = await asyncio.wait_for(self._closed.wait(), timeout=timeout)
             except TimeoutError:
                 try:
                     await self._tick_once()
@@ -1249,6 +1286,7 @@ class AliyaRuntime:
             proactive=True,
             origin="proactive",
             intent_text=intent.text,
+            initiative_reason="你给自己安排的跟进",
         )
         self._bind_turn(turn)
         self._pending_proactive.append(turn)
@@ -1291,34 +1329,57 @@ class AliyaRuntime:
             log.debug("延后窗口结束，恢复主动判断")
         if await self._fire_due_intent(now):
             return
-        decision = self._initiative.should_speak(
-            now=now,
-            presence=self._presence,
-            link=self._link,
-            last_user_at=self._last_user_at,
+        allowed = self._initiative.allows(
+            now=now, presence=self._presence, link=self._link
         )
-        if not decision.should_speak:
+        if not allowed.should_speak:
+            log.debug("主动判断未通过", 原因=allowed.reason)
             return
         # 这里的延后与偏好门控只拦说话，不拦生活状态机
-        preference = self._preference_gate.match(self._time_signals(now))
-        if not preference.matched:
-            log.debug(
-                "主动时间门控未命中",
-                原因=preference.reason,
-                距上次对话秒=(
-                    None
-                    if self._last_user_at is None
-                    else round((now - self._last_user_at).total_seconds())
-                ),
+        state = self._initiative.state()
+        preference = self._preference_gate.match(
+            self._time_signals(now), avoid=state.last_reason
+        )
+        if self._preference_gate.has_conditions:
+            # 理由可以比 long_gap 更早成立，但用户刚说完话时不能立刻接一句。
+            silence = _gap_seconds(now, self._last_user_at)
+            if silence < self._config.initiative.min_silence_seconds:
+                log.debug("刚聊过，暂不主动开口", 距上次对话=_gap_text(now, self._last_user_at))
+                return
+            if not preference.matched:
+                log.debug(
+                    "主动时间门控未命中",
+                    原因=preference.reason,
+                    距上次对话=_gap_text(now, self._last_user_at),
+                )
+                return
+            reason_key = "preference"
+        else:
+            gap_decision = self._initiative.long_gap(
+                now=now, last_user_at=self._last_user_at
             )
-            return
+            if not gap_decision.should_speak:
+                log.debug("主动判断未通过", 原因=gap_decision.reason)
+                return
+            reason_key = gap_decision.reason
+        reason_text = preference.condition or _REASON_TEXT.get(reason_key, "")
         user_text = (
             f"现在是 {now:%H:%M}，距上次对话 {_gap_text(now, self._last_user_at)}。"
             "\n（现在没有人说话。）"
             f"\n（你此刻：{_moment_text(now, self._life_state, self._place_name)}）"
         )
+        if state.unanswered:
+            # 让她知道自己已经找过几次、上次是为了什么，避免重复同一个开头。
+            user_text += (
+                f"\n（你已经主动找过对方 {state.unanswered} 次，还没等到回复；"
+                f"上次是在 {_gap_text(now, state.last_at)}前，因为「"
+                f"{state.last_reason or '想说话'}」开的头。）"
+            )
         if preference.condition:
             user_text += f"\n可以考虑：{preference.condition}"
+        if preference.material:
+            # 给具体由头，而不是让她照着抽象条件编一句。
+            user_text += f"\n（具体是：{preference.material}）"
         turn = TurnContext(
             user_text=user_text,
             session_id=self._last_session_id,
@@ -1328,14 +1389,16 @@ class AliyaRuntime:
             world=self._world_text(),
             proactive=True,
             origin="proactive",
+            initiative_reason=reason_text,
         )
         self._bind_turn(turn)
         self._pending_proactive.append(turn)
         _ = await self._enqueue(turn)
         log.info(
             "主动回合已排队",
-            触发原因=decision.reason,
+            触发原因=reason_key,
             偏好条件=preference.condition or "-",
+            具体由头=preference.material or "-",
             时间=f"{now:%H:%M}",
         )
 
@@ -1744,8 +1807,11 @@ class AliyaRuntime:
             # 用实际投递时刻当世界行动回写的时间基准；回合结束时间可能晚很多
             turn.sent_at = self._now()
             self._last_reply_at = turn.sent_at
-        if accepted and turn.proactive and not turn.sent:
-            self._initiative.record_proactive(self._now())
+        if accepted and turn.origin == "proactive" and not turn.initiative_recorded:
+            # 同一回合可能多次调用 send_message，只在第一次计入主动节奏。
+            # 活动回合也带 proactive=True，但它走 deliver，不该占主动额度。
+            turn.initiative_recorded = True
+            self._initiative.record_proactive(self._now(), reason=turn.initiative_reason)
         return accepted
 
     async def _send(self, turn: TurnContext, text: str) -> bool:
@@ -1753,7 +1819,7 @@ class AliyaRuntime:
 
         独立活动（origin=activity）没有自己的会话，投到最近活跃会话；没有会话时
         跳过而不是落进 deliver 的空 session。活动中的发言也不走主动通道，
-        否则会消耗「主动找用户」的每日/每小时额度。
+        否则会被通道按主动消息节奏节流。
         """
         prepared = await self._prepare_outbound(text)
         if not prepared:
@@ -1777,6 +1843,9 @@ class AliyaRuntime:
             return True
         if not receipt.accepted and receipt.deliver_after is None:
             log.info("主动消息被拒", 原因=receipt.reason, 来源=turn.origin)
+            if turn.proactive:
+                # 通道说不行，就先按它的节奏冷却；否则下一轮巡检会立刻重开回合。
+                self._initiative.record_rejected(self._now())
             return False
         if receipt.deliver_after is not None:
             log.debug(

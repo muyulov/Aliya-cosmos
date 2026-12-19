@@ -92,6 +92,10 @@ class TurnContext:
     silent: bool = False
     #: 这个回合由哪条未来意图触发；回合结束后据此结算或重试。
     intent_text: str = ""
+    #: 主动回合的开口理由（配置原文或门控原因），发出后记进 Initiative。
+    initiative_reason: str = ""
+    #: 本回合是否已计入主动节奏；一条回合连发几句只记一次。
+    initiative_recorded: bool = False
     #: 活动回合对应的活动 id；结束后据此回写 turn_done，避免写错活动。
     activity_id: str = ""
     #: 队列满时是否允许丢弃；只有进度类汇报可以丢。

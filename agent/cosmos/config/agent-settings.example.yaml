@@ -122,8 +122,7 @@ agent:
         warn_on_hit: true
       proactive:
         enabled: true # false 时 Aliya 只能被动回复，不能主动发起
-        min_interval_seconds: 3600 # 两条主动消息的最小间隔
-        daily_limit: 6 # 每日硬上限；0 表示禁止主动消息，urgency 也不能突破
+        min_interval_seconds: 3600 # 两条主动消息的最小间隔；不设日/时数量上限
         # 默认不设免打扰：人设里她会失眠、熬夜刷信息、在睡不着时找人说话。
         # 需要时再填，例如 ["23:30-07:30"]，按用户时区；被拦的消息进延迟队列，不丢弃。
         quiet_hours: []
@@ -131,7 +130,6 @@ agent:
         max_backoff_multiplier: 4 # 退避倍率上限，避免间隔无限增长
         cancel_window_seconds: 5 # 用户发言后取消待发消息的窗口
         input_delay_seconds: 10 # 用户正在输入时延迟投递
-        hourly_limit: 2 # 每小时普通打扰预算；0 表示不限；urgency>=0.8 可突破，仍受每日上限约束
         history_window_days: 14 # 历史画像窗口；太短不稳，太长反应慢
         reply_window_minutes: 30 # 超过这个时间回话不算「有回应」
 

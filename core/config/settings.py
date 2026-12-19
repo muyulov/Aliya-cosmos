@@ -369,14 +369,11 @@ class AgentProactiveSettings(_AgentConfigNode):
 
     enabled: bool = True
     min_interval_seconds: int = Field(default=3600, ge=0)
-    daily_limit: int = Field(default=6, ge=0)
     quiet_hours: list[str] = Field(default_factory=list)
     unanswered_backoff: bool = True
     max_backoff_multiplier: int = Field(default=4, ge=1)
     cancel_window_seconds: float = Field(default=5.0, ge=0)
     input_delay_seconds: float = Field(default=10.0, ge=0)
-    #: 每小时打扰预算；urgency 高时仍受每日上限约束
-    hourly_limit: int = Field(default=2, ge=0)
     #: 历史画像窗口与主动消息回复判定
     history_window_days: int = Field(default=14, ge=1)
     reply_window_minutes: int = Field(default=30, ge=1)
@@ -696,11 +693,22 @@ class AgentAliyaInitiativeSettings(_AgentConfigNode):
     enabled: bool = True
     tick_seconds: float = Field(default=60, gt=0)
     min_gap_seconds: float = Field(default=3600, ge=0)
-    daily_soft_limit: int = Field(default=4, ge=0)
+    #: 对方安静多久后才把「很久没说话」当作开口理由（秒，>=0）。
+    long_gap_seconds: float = Field(default=7200, ge=0)
+    #: 用户刚说过话时，至少安静这么久才考虑主动（秒，>=0）；防止刚聊完又开口。
+    min_silence_seconds: float = Field(default=600, ge=0)
     prefer_when: list[str] = Field(default_factory=list)
     respect_presence_hint: bool = True
     respect_link_state: bool = True
     default_action: Literal["wait", "speak"] = "wait"
+    #: 连续未回应时最小间隔的退避上限（倍）；1 表示不放大。
+    backoff_max: int = Field(default=8, ge=1)
+    #: 主动消息被通道拒绝后的冷却（秒），避免每轮巡检重复开回合。
+    reject_cooldown_seconds: float = Field(default=600, ge=0)
+    #: 主动回合跑完却没开口时的冷却（秒），避免立刻重新推演同一个动机。
+    silence_cooldown_seconds: float = Field(default=900, ge=0)
+    #: 间隔与冷却的随机抖动幅度（比例）；0 表示精确固定，0.25 表示 ±25%。
+    jitter: float = Field(default=0.25, ge=0, le=0.9)
 
 
 class AgentAliyaReplySettings(_AgentConfigNode):

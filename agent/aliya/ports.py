@@ -94,7 +94,7 @@ class ControlPort(Protocol):
 
     async def notify(self, text: str, *, dispatch_id: str | None = None) -> ProactiveReceipt: ...
 
-    async def send_proactive(self, text: str, *, urgency: float = 0.5) -> ProactiveReceipt: ...
+    async def send_proactive(self, text: str) -> ProactiveReceipt: ...
 
     async def history(self, session_id: str, limit: int = 20) -> list[TerminalMessage]: ...
 
@@ -195,8 +195,8 @@ class InProcessControl:
     async def notify(self, text: str, *, dispatch_id: str | None = None) -> ProactiveReceipt:
         return await self._control.notify(text, dispatch_id=dispatch_id)
 
-    async def send_proactive(self, text: str, *, urgency: float = 0.5) -> ProactiveReceipt:
-        return await self._control.send_proactive(text, urgency=urgency)
+    async def send_proactive(self, text: str) -> ProactiveReceipt:
+        return await self._control.send_proactive(text)
 
     async def history(self, session_id: str, limit: int = 20) -> list[TerminalMessage]:
         return await self._control.history(session_id, limit)

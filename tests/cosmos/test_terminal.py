@@ -192,17 +192,6 @@ async def test_超长文本分段并标记(env: Env, settings: Settings) -> None
     assert "".join(message.text for message in messages) == text
 
 
-async def test_主动消息间隔与每日上限(env: Env, settings: Settings) -> None:
-    settings.agent.cosmos.terminal.proactive.min_interval_seconds = 0
-    settings.agent.cosmos.terminal.proactive.daily_limit = 1
-
-    first = await env.terminal.send_proactive("在吗")
-    assert first.accepted is True
-    second = await env.terminal.send_proactive("又想起一件事")
-    assert second.accepted is False
-    assert second.reason == "daily_limit"
-
-
 async def test_最小间隔拒绝(env: Env, settings: Settings) -> None:
     settings.agent.cosmos.terminal.proactive.min_interval_seconds = 3600
     assert (await env.terminal.send_proactive("在吗")).accepted is True
@@ -321,13 +310,6 @@ async def test_未回应降频(env: Env, settings: Settings) -> None:
     assert env.terminal._effective_interval() == 20  # pyright: ignore[reportPrivateUsage]
 
 
-async def test_损坏计数文件不阻断(env: Env) -> None:
-    path = env.terminal._proactive_path()  # pyright: ignore[reportPrivateUsage]
-    _ = path.write_text("{bad", encoding="utf-8")
-    env.terminal._load_proactive()  # pyright: ignore[reportPrivateUsage]
-    assert env.terminal._proactive_count == 0  # pyright: ignore[reportPrivateUsage]
-
-
 async def test_重复停止不报错(env: Env) -> None:
     await env.terminal.stop()
     await env.terminal.stop()
@@ -384,20 +366,6 @@ async def test_历史画像与主动回复(env: Env, settings: Settings) -> None
     assert pattern.proactive_sent >= 1
     assert pattern.proactive_replied >= 1
     assert pattern.last_proactive_minutes_ago is not None
-
-
-async def test_小时打扰预算(env: Env, settings: Settings) -> None:
-    settings.agent.cosmos.terminal.proactive.min_interval_seconds = 0
-    settings.agent.cosmos.terminal.proactive.hourly_limit = 1
-    settings.agent.cosmos.terminal.proactive.daily_limit = 5
-
-    assert (await env.terminal.send_proactive("第一条")).accepted is True
-    second = await env.terminal.send_proactive("第二条")
-    assert second.accepted is False
-    assert second.reason == "hourly_limit"
-
-    urgent = await env.terminal.send_proactive("急事", urgency=0.9)
-    assert urgent.accepted is True
 
 
 async def test_统计可写盘并重读(env: Env) -> None:

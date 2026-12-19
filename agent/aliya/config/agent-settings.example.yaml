@@ -3,7 +3,7 @@
 # 用法：把 agent.control 与 agent.aliya 整段并入 data/config/cosmos.yaml。
 # 字段与 core/config/settings.py 的 AgentControlSettings / AgentAliyaSettings 对齐。
 # 边界：本文件只表达 Aliya 自己的意愿、人设与记忆策略。
-#       通道侧的节流（免打扰、最小间隔、每日上限）与链路状态由
+#       通道侧的节流（免打扰、最小间隔）与链路状态由
 #       agent.cosmos.terminal 执行，不要在这里重复配置，否则两处策略会打架。
 
 agent:
@@ -37,7 +37,12 @@ agent:
       enabled: true # 自主行动总开关；这是意愿层，不绕过通道节流
       tick_seconds: 60 # 意愿检查周期（秒）；实际 tick 取它与 life.tick_seconds 的较小值
       min_gap_seconds: 3600 # 两次主动行动的最小间隔（秒，>=0）
-      daily_soft_limit: 4 # 每日主动行动软上限（>=0）；0 表示当天不再主动发起
+      long_gap_seconds: 7200 # 对方安静多久后才算「很久没说话」（秒，>=0）；仅在没有 prefer_when 时生效
+      min_silence_seconds: 600 # 用户刚说过话时至少安静这么久才考虑主动（秒，>=0）
+      backoff_max: 8 # 连续没被回应时最小间隔的退避上限（倍，>=1）
+      reject_cooldown_seconds: 600 # 主动消息被通道拒绝后的冷却（秒，>=0）
+      silence_cooldown_seconds: 900 # 主动回合跑完却没开口时的冷却（秒，>=0）
+      jitter: 0.25 # 间隔与冷却的随机抖动幅度（比例，0~0.9）；0 = 精确固定
       # prefer_when 是自由文本，识别失眠、未收尾话题、修好、深夜刷信息四类动机。
       # 条件中的“N 小时”作为该类动机的间隔阈值；未识别条件退化为保守关键词匹配。
       prefer_when:
@@ -47,7 +52,8 @@ agent:
         - 深夜刷信息刷到想说话
       respect_presence_hint: true
       respect_link_state: true
-      # speak 只解除长安静/默认等待；配置了 prefer_when 时仍要命中语义条件。
+      # 仅在没有 prefer_when 时生效：speak 解除长安静/默认等待。
+      # 配了 prefer_when 时，时机完全由语义条件决定，本项与 long_gap_seconds 都不参与。
       default_action: wait # wait / speak
 
     # ---------- 回复 ----------

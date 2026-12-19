@@ -63,7 +63,6 @@ def test_仓库配置骨架可加载() -> None:
         ({"dispatch": {"auto_threshold": 1.5}}, "阈值在 0 到 1"),
         ({"dispatch": {"mode": "yolo"}}, "模式只有两种"),
         ({"link": {"queue_limit": 0}}, "队列至少 1"),
-        ({"terminal": {"proactive": {"daily_limit": -1}}}, "每日上限非负"),
         ({"presence": {"mood": {"provider": "vibes"}}}, "情绪来源闭集"),
     ],
 )

@@ -155,7 +155,7 @@ agent.aliya ──► agent.cosmos.contracts ──► core
 | 任务摘要 | `list_tasks()` | 只给 label / status / progress |
 | 消费进度 | 订阅 `agent.progress` / `agent.result` / `dispatch.finished` | 决定要不要告诉用户 |
 | 发进展通知 | `notify(text)` | 受免打扰约束，被拒时看 `ProactiveReceipt` |
-| 主动发起 | `send_proactive(text, urgency=...)` | 受全部主动消息策略约束 |
+| 主动发起 | `send_proactive(text)` | 受全部主动消息策略约束 |
 | 读用户状态 | `get_presence()` / 订阅 `presence.changed` | 只读 `readable`，用于判断时机 |
 | 读世界推理 | `get_world_view()` / `refresh_world()` / 订阅 `world.inference` | 参考，不是命令 |
 | 提供自身上下文 | `set_aliya_context(ctx)` | 未收尾话题与当前处境，供世界推理参考 |
@@ -337,7 +337,25 @@ flowchart TD
 
 `initiative.prefer_when` 不是关键词列表，而是一组可解释的语义条件。当前实现识别四类动机：未收尾话题、刚修好东西、失眠、深夜刷信息；条件里的「N 小时」会成为该类动机的间隔阈值。未识别的自定义条件退化为与当前上下文的保守关键词匹配；已识别但信号不足时不会退化成字面匹配，避免「刚修好」这类条件自证。
 
-主动巡检按「配置 → 链路/状态 → 最小间隔/日限额 → 长安静/默认动作 → 语义时间」顺序判断。配置了 `prefer_when` 但没命中时，即使对方很久没来也不会开口；未配置时则由间隔和日限额兜底。
+主动巡检按「配置 → 冷却 → 链路/状态 → 最小间隔 → 刚聊过地板 → 语义时间（有 `prefer_when` 时）→ 长安静/默认动作（无 `prefer_when` 时）」顺序判断。配置了 `prefer_when` 但没命中时，即使对方很久没来也不会开口；未配置时才由 `long_gap_seconds` 兜底。仓库默认配置带了四类动机，不让「开口理由」停留在文档里。
+
+主动性还要有记忆，否则会退化成「每个 tick 重新掷一次骰子」：
+
+| 机制 | 行为 |
+| --- | --- |
+| 间隔抖动 | 主动间隔在 `[min_gap, min_gap × (1 + jitter)]` 内只向上抖（通道最小间隔与它同值，向下会被判太频繁）；冷却与巡检周期保留对称抖动 |
+| 刚聊过地板 | 用户刚说完话时至少安静 `min_silence_seconds`（默认 10 分钟），理由再成立也不立刻接一句 |
+| 指数退避 | 连续发出的主动消息没被回应，最小间隔按 1 → 2 → 4 → … 放大，封顶 `backoff_max`；用户回话即清零 |
+| 拒绝冷却 | `send_proactive` 被通道明确拒绝（`accepted=false` 且没有 `deliver_after`）后进入 `reject_cooldown_seconds` 冷却，不再每轮重开回合；带 `deliver_after` 说明消息已排队，不额外冷却 |
+| 空转冷却 | 主动回合跑完却没开口（沉默、失败、被拒），记一次空转并静默 `silence_cooldown_seconds`；已有更晚的冷却时不会被缩短 |
+| 上下文自省 | 连续没被回应时，主动回合会带上「已经找过几次、上次是在多久前、因为什么开的头」，让她自己决定换角度还是先放下 |
+| 理由具体化 | 动机命中时不只给条件文本：未收尾话题取最近一条原文，修复/失眠/浏览取命中的上下文行，作为「具体是：…」注入回合；世界推理的前缀与置信度会剥掉 |
+| 自定义条件 | 不再用 2–4 字滑窗（「面下」这类碎片会误命中）；改按字符二元组覆盖率，至少两个命中且覆盖一半才成立 |
+| 理由轮换 | 多个动机同时成立时避开上次用过的条件，换一个开头，而不是永远从配置第一条说起 |
+
+**不设每日数量上限。** 节奏只由最小间隔与未回应退避决定；「今天已经说了几句」不是她会遵守的规则，限额只会让主动行为显出机器味。
+
+冷却只拦「能不能现在说」，不拦生活状态机；用户发来任何消息都会清空冷却与未回应计数。
 
 ---
 
@@ -379,7 +397,12 @@ agent:
       enabled: true
       tick_seconds: 60
       min_gap_seconds: 3600
-      daily_soft_limit: 4
+      long_gap_seconds: 7200 # 对方安静多久后才算「很久没说话」；仅在没有 prefer_when 时生效
+      min_silence_seconds: 600 # 用户刚说过话时至少安静这么久才考虑主动
+      backoff_max: 8 # 连续没被回应时最小间隔的退避上限
+      reject_cooldown_seconds: 600 # 被通道拒绝后的冷却
+      silence_cooldown_seconds: 900 # 主动回合跑完却没开口时的冷却
+      jitter: 0.25 # 间隔与冷却的随机抖动幅度；0 = 精确固定
       # 这里只表达意愿；真正的节流由 cosmos 的 terminal.proactive 执行
       prefer_when:
         - 失眠且对方超过 2 小时没来
@@ -413,7 +436,9 @@ agent:
       prefer_agents: [edit] # 有多个候选时的偏好，不构成强制
 ```
 
-`initiative.*` 是 Aliya 的**意愿配置**，不是通道策略。两者不要混：意愿决定「想不想说」，cosmos 决定「能不能现在说」。`default_action=speak` 只解除「长安静 / 默认等待」这一步；配置了 `prefer_when` 时仍要命中语义条件。
+`initiative.*` 是 Aliya 的**意愿配置**，不是通道策略。两者不要混：意愿决定「想不想说」，cosmos 决定「能不能现在说」。
+
+配置了 `prefer_when` 时，开口时机完全由语义条件决定：条件里的「N 小时」直接生效，不再要求先满足 `long_gap_seconds`；`default_action` 也不参与。`long_gap_seconds` 与 `default_action` 只在 `prefer_when` 为空时兜底。
 
 ---
 

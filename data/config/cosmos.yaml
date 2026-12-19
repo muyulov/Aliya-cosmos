@@ -137,8 +137,19 @@ agent:
     initiative:
       enabled: true # 自主行动总开关；这是意愿层，不绕过通道节流
       tick_seconds: 60 # 意愿检查周期（秒）；实际 tick 取它与 life.tick_seconds 的较小值
-      min_gap_seconds: 3600 # 两次主动行动的最小间隔（秒，>=0）
-      daily_soft_limit: 4 # 每日主动行动软上限（>=0）；0 表示当天不再主动发起
+      min_gap_seconds: 3600 # 两次主动行动的最小间隔（秒，>=0）；不设日数量上限
+      long_gap_seconds: 7200 # 对方安静多久后才算「很久没说话」（秒，>=0）；仅在没有 prefer_when 时生效
+      min_silence_seconds: 600 # 用户刚说过话时至少安静这么久才考虑主动（秒，>=0）
+      backoff_max: 8 # 连续没被回应时最小间隔的退避上限（倍，>=1）
+      reject_cooldown_seconds: 600 # 主动消息被通道拒绝后的冷却（秒，>=0）
+      silence_cooldown_seconds: 900 # 主动回合跑完却没开口时的冷却（秒，>=0）
+      jitter: 0.25 # 间隔与冷却的随机抖动幅度（比例，0~0.9）；0 = 精确固定
+      # 开口理由：命中任一条才主动；未命中时即使对方很久没来也保持安静。
+      prefer_when:
+        - 失眠且对方超过 2 小时没来
+        - 有未收尾的话题且距上次互动超过 6 小时
+        - 刚修好某样东西，想被夸
+        - 深夜刷信息刷到想说话
     reply:
       max_rounds: 6 # 单回合工具调用循环上限（>=1），达到后停止继续调用工具
       turn_timeout_seconds: 120 # 单回合总超时（秒），必须为正数
@@ -246,9 +257,7 @@ agent:
         warn_on_hit: true # 命中脱敏规则时告警，便于发现上游泄漏
       proactive:
         enabled: true # false 时只能被动回复
-        min_interval_seconds: 3600 # 两条主动消息的最小间隔（秒，>=0）
-        daily_limit: 6 # 每日硬上限（>=0）；0 表示禁止主动消息，urgency 也不能突破
-        hourly_limit: 2 # 每小时普通打扰预算（>=0）；0 表示不限；urgency>=0.8 可突破，仍受每日上限约束
+        min_interval_seconds: 3600 # 两条主动消息的最小间隔（秒，>=0）；不设日/时数量上限
         history_window_days: 14 # 历史画像窗口（天，>=1）；太短不稳，太长反应慢
         reply_window_minutes: 30 # 超过这个时间回话不算「有回应」（分钟，>=1）
         # 默认不设免打扰：人设里她会失眠、熬夜刷信息、睡不着时找人说话。

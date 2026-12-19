@@ -128,7 +128,7 @@ class FakeControl:
         self.notified.append(text)
         return ProactiveReceipt(accepted=True, reason="ok")
 
-    async def send_proactive(self, text: str, *, urgency: float = 0.5) -> ProactiveReceipt:
+    async def send_proactive(self, text: str) -> ProactiveReceipt:
         self.proactive.append(text)
         return ProactiveReceipt(accepted=True, reason="ok")
 
@@ -1600,6 +1600,197 @@ async def test_canceled_intent_turn_is_rescheduled(tmp_path: Path) -> None:
     intents = store.load_intents()
     assert [item.text for item in intents] == ["问她面试"]
     assert intents[0].due_at > datetime.now(UTC)
+
+
+class RejectingControl(FakeControl):
+    """主动通道一直拒绝：用来验证冷却而不是每个 tick 重试。"""
+
+    @override
+    async def send_proactive(self, text: str) -> ProactiveReceipt:
+        return ProactiveReceipt(accepted=False, reason="too_frequent")
+
+
+@pytest.mark.asyncio
+async def test_proactive_turn_without_message_cools_down(tmp_path: Path) -> None:
+    """主动回合跑完却没说：记一次空转，下一轮巡检不再立刻重开。"""
+    control = FakeControl()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=FakeLLM(content=""),
+        config=make_config(tmp_path),
+    )
+    await runtime.start()
+    try:
+        turn = TurnContext(
+            user_text="（现在没有人说话。）",
+            session_id="s1",
+            proactive=True,
+            origin="proactive",
+        )
+        runtime._bind_turn(turn)
+        runtime._queue.put_nowait(turn)
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+
+        assert control.proactive == []
+        decision = runtime._initiative.allows(
+            now=datetime.now(UTC), presence=None, link="up"
+        )
+        assert decision.reason == "cooldown_silence"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_rejected_proactive_message_cools_down(tmp_path: Path) -> None:
+    """通道拒绝后进入冷却，模型不会在下一轮被叫起来重复同一句话。"""
+    control = RejectingControl()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=FakeLLM(content="嗯。"),
+        config=make_config(tmp_path),
+    )
+    await runtime.start()
+    try:
+        turn = TurnContext(
+            user_text="（现在没有人说话。）",
+            session_id="s1",
+            proactive=True,
+            origin="proactive",
+            initiative_reason="睡不着",
+        )
+        runtime._bind_turn(turn)
+        runtime._queue.put_nowait(turn)
+        await asyncio.wait_for(runtime.wait_idle(), timeout=2)
+
+        decision = runtime._initiative.allows(
+            now=datetime.now(UTC), presence=None, link="up"
+        )
+        assert decision.reason == "cooldown_rejected"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_proactive_prompt_includes_concrete_material(tmp_path: Path) -> None:
+    """开口理由不能只有一个抽象条件，要带上是哪件事。"""
+    MemoryStore(tmp_path).save_open_topics(["上次没说完的排障"])
+    runtime = AliyaRuntime(
+        control=FakeControl(),
+        llm=FakeLLM(),
+        config=AgentAliyaSettings(
+            memory=AgentAliyaMemorySettings(dir=str(tmp_path)),
+            initiative=AgentAliyaInitiativeSettings(
+                min_gap_seconds=0,
+                prefer_when=["有未收尾的话题且间隔超过 6 小时"],
+            ),
+        ),
+    )
+    runtime._last_user_at = datetime.now(UTC) - timedelta(hours=7)
+
+    await runtime._tick_once()
+
+    turn = runtime._pending_proactive[0]
+    assert "具体是：上次没说完的排障" in turn.user_text
+
+
+@pytest.mark.asyncio
+async def test_preference_threshold_below_long_gap_still_fires(tmp_path: Path) -> None:
+    """条件里写 1 小时就该在 1 小时后生效，不能被 2 小时的长安静兜底挡住。"""
+    MemoryStore(tmp_path).save_open_topics(["上次没说完的排障"])
+    runtime = AliyaRuntime(
+        control=FakeControl(),
+        llm=FakeLLM(),
+        config=AgentAliyaSettings(
+            memory=AgentAliyaMemorySettings(dir=str(tmp_path)),
+            initiative=AgentAliyaInitiativeSettings(
+                min_gap_seconds=0,
+                prefer_when=["有未收尾的话题且间隔超过 1 小时"],
+            ),
+        ),
+    )
+    runtime._last_user_at = datetime.now(UTC) - timedelta(hours=1, minutes=30)
+
+    await runtime._tick_once()
+
+    assert len(runtime._pending_proactive) == 1
+    assert "上次没说完的排障" in runtime._pending_proactive[0].user_text
+
+
+@pytest.mark.asyncio
+async def test_multiple_messages_in_one_turn_count_once(tmp_path: Path) -> None:
+    """一个主动回合连发几句，只算一次主动开口，不能把退避翻倍。"""
+    control = FakeControl()
+    runtime = AliyaRuntime(
+        control=control,
+        llm=FakeLLM(),
+        config=make_config(tmp_path),
+    )
+    turn = TurnContext(
+        user_text="（现在没有人说话。）",
+        session_id="s1",
+        proactive=True,
+        origin="proactive",
+    )
+    runtime._bind_turn(turn)
+
+    accepted = await runtime._send_for_turn(turn, "第一句")
+    assert accepted is True
+    accepted = await runtime._send_for_turn(turn, "第二句")
+    assert accepted is True
+
+    assert control.proactive == ["第一句", "第二句"]
+    assert runtime._initiative.state().unanswered == 1
+
+
+@pytest.mark.asyncio
+async def test_proactive_respects_min_silence_after_user_speaks(tmp_path: Path) -> None:
+    """用户刚说完话，理由再成立也不能立刻接一句。"""
+    MemoryStore(tmp_path).save_open_topics(["没说完的排障"])
+    runtime = AliyaRuntime(
+        control=FakeControl(),
+        llm=FakeLLM(),
+        config=AgentAliyaSettings(
+            memory=AgentAliyaMemorySettings(dir=str(tmp_path)),
+            initiative=AgentAliyaInitiativeSettings(
+                min_gap_seconds=0,
+                min_silence_seconds=600,
+                prefer_when=["有未收尾的话题且间隔超过 0 小时"],
+            ),
+        ),
+    )
+    runtime._last_user_at = datetime.now(UTC) - timedelta(seconds=30)
+
+    await runtime._tick_once()
+    assert runtime._pending_proactive == []
+
+    runtime._last_user_at = datetime.now(UTC) - timedelta(minutes=11)
+    await runtime._tick_once()
+    assert len(runtime._pending_proactive) == 1
+
+
+@pytest.mark.asyncio
+async def test_proactive_prompt_recalls_unanswered_history(tmp_path: Path) -> None:
+    """她已经找过对方几次、上次为什么开口，要让她自己在上下文里看到。"""
+    runtime = AliyaRuntime(
+        control=FakeControl(),
+        llm=FakeLLM(),
+        config=AgentAliyaSettings(
+            memory=AgentAliyaMemorySettings(dir=str(tmp_path)),
+            initiative=AgentAliyaInitiativeSettings(
+                min_gap_seconds=0,
+                default_action="speak",
+            ),
+        ),
+    )
+    start = datetime.now(UTC)
+    runtime._initiative.record_proactive(start, reason="睡不着")
+    runtime._initiative.record_proactive(start, reason="睡不着")
+
+    await runtime._tick_once()
+
+    turn = runtime._pending_proactive[0]
+    assert "已经主动找过对方 2 次" in turn.user_text
+    assert "睡不着" in turn.user_text
 
 
 @pytest.mark.asyncio

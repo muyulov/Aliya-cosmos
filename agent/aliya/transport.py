@@ -542,8 +542,8 @@ class RemoteControl:
         result = await self._call_replayable("notify", {"text": text, "dispatch_id": dispatch_id})
         return ProactiveReceipt.model_validate(result)
 
-    async def send_proactive(self, text: str, *, urgency: float = 0.5) -> ProactiveReceipt:
-        result = await self._call_replayable("send_proactive", {"text": text, "urgency": urgency})
+    async def send_proactive(self, text: str) -> ProactiveReceipt:
+        result = await self._call_replayable("send_proactive", {"text": text})
         return ProactiveReceipt.model_validate(result)
 
     async def history(self, session_id: str, limit: int = 20) -> list[TerminalMessage]:

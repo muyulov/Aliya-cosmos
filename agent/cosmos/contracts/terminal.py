@@ -148,10 +148,8 @@ class ProactiveReceipt(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
 
     accepted: bool
-    reason: (
-        Literal["ok", "too_frequent", "daily_limit", "hourly_limit", "quiet_hours", "user_active"]
-        | None
-    ) = None
+    #: 开放字符串而非闭集：新旧进程混跑时，旧端多出的原因值不该让回执校验失败。
+    reason: str | None = None
     #: 延迟投递时间
     deliver_after: datetime | None = None
 

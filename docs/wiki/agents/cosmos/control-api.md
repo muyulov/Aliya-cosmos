@@ -34,7 +34,7 @@
 | 世界 | `report_world_outcome(report)` | 回写已执行的行动；回应由 cosmos 判定 |
 | 消息 | `deliver(text, session_id=..., kind="chat")` | 回应用户；`kind="system"` 用于失败提示 |
 | 消息 | `notify(text)` | 进展通知（受节流） |
-| 消息 | `send_proactive(text, urgency=0.5)` | 主动发起对话（受节流；`urgency >= 0.8` 可突破小时预算） |
+| 消息 | `send_proactive(text)` | 主动发起对话（受最小间隔、免打扰与未回应退避约束） |
 | 消息 | `history(session_id, limit=20)` | 读取对话历史 |
 
 ### 1.1 传输与 RPC 映射
@@ -201,9 +201,7 @@ async def report_world_outcome(self, report: WorldOutcomeReport) -> dict[str, ob
 ```python
 async def deliver(self, text: str, *, session_id: str, kind: MessageKind = "chat") -> None: ...
 async def notify(self, text: str, *, dispatch_id: str | None = None) -> ProactiveReceipt: ...
-async def send_proactive(
-    self, text: str, *, urgency: float = 0.5
-) -> ProactiveReceipt: ...
+async def send_proactive(self, text: str) -> ProactiveReceipt: ...
 async def history(self, session_id: str, limit: int = 20) -> list[TerminalMessage]: ...
 ```
 
@@ -211,7 +209,7 @@ async def history(self, session_id: str, limit: int = 20) -> list[TerminalMessag
 | --- | --- | --- |
 | `deliver()` | 否 | 用户正在对话时的直接回应，必须送达 |
 | `notify()` | 是（免打扰） | 进展通知，可被延迟 |
-| `send_proactive()` | 是（全部策略） | 主动发起对话；普通建议受每小时预算，`urgency >= 0.8` 只突破小时预算 |
+| `send_proactive()` | 是（全部策略） | 主动发起对话；受最小间隔、免打扰与未回应退避约束，不设数量上限 |
 
 `deliver()` 不节流是刻意的：用户问了一句，Aliya 必须能回答。节流只作用于「Aliya 单方面想说」的场景。
 

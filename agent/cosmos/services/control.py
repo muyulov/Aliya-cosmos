@@ -372,9 +372,9 @@ class ControlService(Service):
             "notify", self._terminal.notify(text, dispatch_id=dispatch_id)
         )
 
-    async def send_proactive(self, text: str, *, urgency: float = 0.5) -> ProactiveReceipt:
+    async def send_proactive(self, text: str) -> ProactiveReceipt:
         return await self._with_timeout(
-            "send_proactive", self._terminal.send_proactive(text, urgency=urgency)
+            "send_proactive", self._terminal.send_proactive(text)
         )
 
     async def history(self, session_id: str, limit: int = 20) -> list[TerminalMessage]:
