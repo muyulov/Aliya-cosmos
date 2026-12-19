@@ -2,7 +2,7 @@
 
 cosmos 是用户与 Aliya 之间的**唯一终端**。用户的消息只能从 cosmos 进，Aliya 的消息只能从 cosmos 出。这条约束没有例外。
 
-本章定义消息模型、上下文管理、回传格式化与异步推送；意图分类已完全移除，所有用户消息统一交给 Aliya。
+本章定义消息模型、上下文管理、回传格式化与异步推送；所有用户消息统一交给 Aliya。
 
 ---
 
@@ -72,29 +72,22 @@ class MessageMeta(BaseModel):
 
 ---
 
-## 3. 聊天入口：不做意图分类
+## 3. 聊天入口
 
-意图分类已完全移除。`TerminalService.ingest()` 收到用户消息后：
+`TerminalService.ingest()` 收到用户消息后：
 
 1. 刷新链路心跳、采集状态、写入对话上下文；
 2. 异步用最近 `mood.window_messages` 条用户消息更新情绪（失败只告警）；
 3. 组装 `InboundEnvelope`；
 4. 直接发布给 Aliya。
 
-不再有 `IntentResult`，也不再有：
-
-- 状态查询直答（`direct_answer`）；
-- 自然语言任务自动生成 `DispatchPlan`；
-- `chat / task / query / mixed` 路由。
-
-任务只能由 Aliya 或 Control API 显式发起。这样所有用户消息都会到达 Aliya，
-不会因为「你今晚有空吗」「你多久没睡了」这类关心句被模板截走。
+所有用户消息都到达 Aliya；任务只能由 Aliya 或 Control API 显式发起。
 
 ---
 
 ## 4. 发给 Aliya 的信封
 
-用户消息从不"裸奔"地交给 Aliya。每条都带一个信封：
+用户消息从不「裸奔」地交给 Aliya。每条都带一个信封：
 
 ```python
 class InboundEnvelope(BaseModel):
@@ -127,9 +120,9 @@ class ConversationContext(BaseModel):
     topic_hint: str | None            # 当前话题的一句话提示
 ```
 
-`unanswered_count` 很关键：用户连发三条说明着急，Aliya 需要知道这件事，但终端不替它决定「要快点回」。`terminal.unanswered_notice=false` 时仍统计，只是向 Aliya 传 0。
+`unanswered_count` 很关键：用户连发三条说明着急，Aliya 需要知道这件事，但终端不替她决定「要快点回」。`terminal.unanswered_notice=false` 时仍统计，只是向 Aliya 传 0。
 
-终端不合并用户消息：连发仍逐条入站、逐条计数。回合级的合并由 Aliya 在入站侧按会话完成（见 `agents/aliya.md` §5），cosmos 不需要感知。
+终端不合并用户消息：连发仍逐条入站、逐条计数，并各自写入 `ConversationContext` 的 user 轮次。回合级的合并由 Aliya 在入站侧按会话完成（见 [aliya.md](../aliya.md#5-主循环)），cosmos 不需要感知；Aliya 起回合时会把本批次的 message id 从历史里剔除，避免重复。
 
 ### 4.2 信封组装规则
 
@@ -196,7 +189,7 @@ class DispatchContext(BaseModel):
 
 | 场景 | 规则 |
 | --- | --- |
-| 超长文本 | 超过 `max_chars`（默认 2000）按段落分段，不截断句子；分条发送并标记 `part=i/n` |
+| 超长文本 | 超过 `desktop.max_content_chars`（当前 2000）按段落分段，不截断句子；分条发送并标记 `part_index/part_total` |
 | 多条短消息 | 她发几条就投几条，不合并、不排序、不补过渡句 |
 | 标点 | 原样保留，包括连续感叹号、省略号、句尾问号；不做「规范化」 |
 | 旁白 | 已由 Aliya 侧禁止；若仍出现括号描写，通道也不擅自删除（删除同样是改写），只记 WARNING |
@@ -224,6 +217,11 @@ class DispatchContext(BaseModel):
 | 设定禁区 | 时间同步原理、同步装置、Doll 身份、寿命 | 永不出现（维持信息差） |
 
 实现上做**白名单 + 正则兜底**：结构化的内部字段本来就不会进 `text`（第一道），再对 `text` 跑一遍标识类正则（第二道）。脱敏失败不阻断发送，但记 WARNING 并标注，便于事后审计。
+
+补充两条与多条消息有关的实现口径：
+
+- 每次 `deliver(text)` 是一条独立消息，cosmos 不合并、不去抖、不补过渡句，按调用顺序逐条投递。
+- 一次 `deliver()` 超过 `desktop.max_content_chars` 时拆成多段：每段独立生成 `TerminalMessage`（独立 `message_id`、同一 `at`、`meta.part_index/part_total`），分别脱敏并投递；同一次调用的分段只有第一段写入 `ConversationContext`、消息统计只记一次，终端历史（`history()`）保留全部段落。Aliya 本地记忆仍保存本次 `send_message` 的原文。
 
 ---
 
@@ -270,6 +268,8 @@ Aliya 主动发起对话（对应游戏里 Aliya 在玩家离线时因睡不着�
 | 用户刚发消息 | 5s 内取消待发 | 避免「Aliya 的自言自语」与用户消息撞车 |
 
 **不设每日/每小时数量上限**：节奏只由最小间隔与未回应退避控制。真实关系里她不会因为「今天已经说了四句」就闭嘴，限额会让主动行为显出机器味。
+
+`min_interval_seconds` 按每次 `send_proactive()` 调用计时：Aliya 在同一个主动回合里连续多次 `send_message` 时，第一次成功后会刷新间隔，后续调用默认返回 `too_frequent`（除非把最小间隔设为 0）。其他来源的消息不占主动节奏：用户回合 `deliver` 不受限，事件回合 `notify` 只受免打扰与输入状态影响，活动回合也走 `deliver`。
 
 免打扰默认不设，是刻意的：人设里她会失眠、会熬夜刷信息、会在睡不着时找人说话。默认禁掉深夜，等于删掉了她一半的主动动机。要不要设、设到几点，交给部署方与用户，不写死在默认值里。
 
@@ -328,7 +328,7 @@ class TerminalService(Service):
 
 | 方法 | 方向 | 说明 |
 | --- | --- | --- |
-| `ingest()` | 用户 → Aliya | 同步返回信封，内部完成状态采集与上下文组装，不做意图分类 |
+| `ingest()` | 用户 → Aliya | 同步返回信封，内部完成状态采集与上下文组装 |
 | `deliver()` | Aliya → 用户 | 用户正在对话时的直接回应，不受节流 |
 | `notify()` | Aliya → 用户 | 进展通知，受免打扰策略约束 |
 | `send_proactive()` | Aliya → 用户 | 主动发起，受 7.3 全部策略约束 |
@@ -382,15 +382,7 @@ class TerminalService(Service):
 
 ## 11. 对话服务优化（实现补充）
 
-### 11.1 意图分类：已移除
-
-意图分类、否定识别、短跟进承接、置信度分档、状态查询直答与自然语言任务计划
-均已删除。`ConversationService` 现在只负责上下文、分段与脱敏；所有入站消息
-统一交给 Aliya。
-
-任务入口只剩两种：Aliya 显式调用调度，或 Control API 显式调用。
-
-### 11.2 上下文：预算、批量摘要与固定事实
+### 11.1 上下文：预算、批量摘要与固定事实
 
 - `context_max_tokens` 控制预算；超限先压缩，再裁剪最旧轮次，最终可能进一步截短摘要。
 - 旧轮次先进入 `pending_dropped`，每 `summary_batch_turns` 轮或超预算时批量摘要，避免每来一条就调模型。
@@ -398,14 +390,15 @@ class TerminalService(Service):
 - 会话按 `session_ttl_hours` 回收，并按 `max_sessions` 做 LRU 上限。
 - `ConversationContext` 额外返回 `token_estimate / truncated / summary_degraded`，让 Aliya 知道上下文被裁过。
 
-### 11.3 分段：原子块与字素边界
+### 11.2 分段：原子块与字素边界
 
 - 代码围栏、行内代码、Markdown 链接、URL 先识别为原子块，内部不切。
 - 普通文本按「段落 → 句子 → 字素」切；使用字素边界避免拆坏 emoji 与组合字符。
 - 原子块超过 `max_chars` 但在 `segment_hard_max_chars` 内时整体保留；超过硬上限才按行/字素继续切，代码块续段会重新打开围栏。
 - `max_parts` 只是建议上限：分段数超过时只记 WARNING，仍完整投递，不丢弃尾部。
+- 一次 `deliver()` 拆成多段时，每段独立生成 `TerminalMessage` 并分别脱敏投递；`ConversationContext` 只记第一段、消息统计记一次，终端历史保留全部分段。
 
-### 11.4 脱敏：真正遮蔽，而不是只检测
+### 11.3 脱敏：真正遮蔽，而不是只检测
 
 `redact()` 现在返回 `RedactionResult.text`（可发送文本）与 `spans`（规则、位置、动作），
 `TerminalService.deliver()` 使用 `result.text`，不再丢弃检测结果。
@@ -420,9 +413,9 @@ class TerminalService(Service):
 工程词只标记是刻意的：直接替换会破坏 Aliya 的语气；内部标识、密钥与 PII 才允许改写。
 命中只记录规则名与位置，不记录原文。
 
-### 11.5 打扰预算与历史画像
+### 11.4 主动消息节流与历史画像
 
-- 不设每小时/每日打扰预算；主动消息频率由最小间隔与未回应退避决定。
+- 主动消息频率由最小间隔与未回应退避决定。
 - 每次用户发言、Aliya 发言、主动消息发送/回复都会按天计数，写入 `data/state/terminal_stats.json`，不保存消息正文。
 - `history_pattern()` 从统计派生活跃小时、典型会话时长、响应延迟中位数、主动消息发送与回复数，供世界推理使用。
 - 「有回应」的判定窗口是 `reply_window_minutes`（默认 30 分钟）；超过窗口的回话不计入回复率。

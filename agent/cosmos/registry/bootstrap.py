@@ -63,8 +63,6 @@ def to_card(agent_id: str, config: AgentCardConfig) -> AgentCard:
         permissions=AgentPermissions(
             read_presence=config.permissions.read_presence,
             presence_fields=cast("list[PresenceField]", list(config.permissions.presence_fields)),
-            notify_user=config.permissions.notify_user,
-            read_conversation=config.permissions.read_conversation,
         ),
     )
 

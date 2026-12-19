@@ -68,8 +68,6 @@ class AgentPermissions(BaseModel):
 
     read_presence: bool = False
     presence_fields: list[PresenceField] = Field(default_factory=list)
-    notify_user: bool = False
-    read_conversation: bool = False
 
 
 class AgentCard(BaseModel):

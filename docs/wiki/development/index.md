@@ -1,6 +1,6 @@
 # 开发指南
 
-本指南说明 `core/agent` 的定位、接口、约定与开发流程，帮助你在不读源码的情况下正确扩展工具、Skill 与 MCP 接入，并写出可控的 ReAct 循环。
+本指南说明 `core/agent` 的定位、接口、约定与开发流程，帮助你在不读源码的情况下正确扩展工具、Skill 与 MCP，并写出可控的 ReAct 循环。
 
 面向读者：在 Aliya-cosmos 上开发 Agent 能力的工程师。适用版本：`core/agent`（工具 / Skill / MCP）。
 

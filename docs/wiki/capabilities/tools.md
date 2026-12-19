@@ -39,7 +39,7 @@ async with MCPManager.from_file() as mcp:
 | --- | --- |
 | 描述来自 docstring | 工具描述取 docstring 正文，参数描述取 `Args:` / `参数:` 段；没有描述在定义期报 `ToolDefinitionError` |
 | schema 由签名推导 | 参数缺注解、`*args` / `**kwargs` 直接报错——无注解会退化成 `Any`，模型只能盲猜 |
-| 同步工具下线程 | 同步 handler 走 `asyncio.to_thread`，不会卡住事件循环 |
+| 同步工具交给线程池 | 同步 handler 走 `asyncio.to_thread`，不会卡住事件循环 |
 | 失败全部回填 | 参数校验失败回 `参数校验失败：字段: 原因`，handler 异常回 `工具执行失败：[类型] 消息`（不附堆栈）；只有「调了不存在的工具名」抛 `ToolNotFoundError` |
 | 一次多个调用逐个执行 | 层内不并发：工具可能有副作用，回填顺序要与 `tool_calls` 对齐 |
 | 注册表是显式实例 | 没有全局表；重名注册报错，顺序即声明顺序，运行期只读 |

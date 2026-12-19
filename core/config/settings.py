@@ -597,8 +597,6 @@ class AgentPermissionsConfig(_AgentConfigNode):
 
     read_presence: bool = False
     presence_fields: list[str] = Field(default_factory=list)
-    notify_user: bool = False
-    read_conversation: bool = False
 
 
 class AgentCardConfig(_AgentConfigNode):
@@ -731,7 +729,6 @@ class AgentAliyaReplySettings(_AgentConfigNode):
 
 class AgentAliyaToolsSettings(_AgentConfigNode):
     prefer_agents: list[str] = Field(default_factory=list)
-    ask_before_write: bool = True
     max_parallel_dispatch: int = Field(default=2, ge=1)
     #: 接入 data/mcp.json 的外部 MCP 工具；空配置不连任何 server
     mcp_enabled: bool = True

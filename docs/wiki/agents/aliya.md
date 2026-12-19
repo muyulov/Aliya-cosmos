@@ -146,7 +146,7 @@ agent.aliya ──► agent.cosmos.contracts ──► core
 
 | 能力 | 入口 | 说明 |
 | --- | --- | --- |
-| 接收用户消息 | `InboundEnvelope` | 含 `conversation` / `presence` / `tasks`；不含意图分类 |
+| 接收用户消息 | `InboundEnvelope` | 含 `conversation` / `presence` / `tasks` |
 | 直接回应 | `deliver(text, session_id=...)` | 用户正在对话时的回复，不受节流 |
 | 看桌面 | `describe_desktop()` | 返回可见 agent 卡片；调度前先看 |
 | 生成调度计划 | `plan(DispatchIntent)` | 只生成计划，不执行；`dispatch_task` 工具内部调用 |
@@ -200,12 +200,28 @@ async def run(control) -> None:
 
 用户消息走信封（`inbound()`），状态与任务变化走事件（`subscribe()`）。两条流并行，互不阻塞。
 
-用户消息先经入站泵落到本地队列，再由 `_fill_burst` 按会话合并：最后一条之后静默
-`inbound.merge_window_seconds`（默认 0.8s）才起回合；期间收到 `presence.changed` 的
-`typing.is_typing=true` 就继续等；上限同样从最后一条消息起算，最长
-`inbound.typing_grace_seconds`（默认 8s）——用户持续输入时不会「越打越早被回」。
-合并只发生在 Aliya 侧——cosmos 仍逐条入站、逐条记录 `unanswered_count`，不同会话不会混进同一回合。
-命中危机词的消息跳过窗口立即起回合；一次合并达到 `inbound.merge_max_messages` 时也立即收口。
+用户消息先经入站泵落到本地队列（避免超时取消控制面的异步生成器），再由 `_fill_burst` 按会话合并：
+最后一条之后静默 `inbound.merge_window_seconds`（默认 0.8s）才起回合；期间收到
+`presence.changed` 的 `typing.is_typing=true` 就继续等，并按 `typing_poll_seconds`（默认 0.4s）
+轮询输入状态；等待上限同样从最后一条消息起算，最长 `inbound.typing_grace_seconds`（默认 8s）
+——用户持续输入时不会「越打越早被回」。
+
+收口条件：
+
+| 条件 | 结果 |
+| --- | --- |
+| 静默窗口到期 | 起回合（`quiet`） |
+| 用户仍在输入且到达上限 | 起回合（`typing_timeout`） |
+| 合并达到 `inbound.merge_max_messages`（默认 10） | 立即起回合（`max_messages`） |
+| 任一消息命中危机词 | 跳过窗口立即起回合（`crisis`） |
+| 窗口内收到另一会话的消息 | 当前批次收口（`session_changed`），另一会话的消息存入 `_deferred_inbound`，下一轮单独起回合 |
+| `merge_enabled=false` 或上限为 1 | 每条消息各起一个回合（`disabled`） |
+
+**合并只发生在 Aliya 侧**——cosmos 仍逐条入站、逐条记录 `unanswered_count`，不同会话不会混进同一回合。
+合并结果由 `Burst.merged()` 生成：单条消息原样返回；多条消息按入站顺序把原文用 `\n` 拼成一条，
+沿用最后一条的 `message_id` / `presence` / `tasks` 快照，并从历史轮次中剔除本批次的 message id
+（cosmos 已分别记录过，避免模型重复看到）。每条用户消息仍各自写入 `turns.jsonl`；回合回复只挂在
+最后一条的 `{message_id}:reply` 下，整批 `source_message_ids` 记入 `answered.json`，重启恢复不会重放。
 
 回合执行另有两条独立链路：`_run_worker` 串行处理用户与事件回合，`_run_life_worker` 只处理活动回合；
 ticker 每 `min(initiative.tick_seconds, life.tick_seconds)` 推一次生活状态机，再判断要不要主动开口。
@@ -215,27 +231,29 @@ ticker 每 `min(initiative.tick_seconds, life.tick_seconds)` 推一次生活状�
 
 ```mermaid
 flowchart TD
-    E(["收信封"]) --> B["按会话合并连发消息<br/>静默窗口 + typing 感知"]
-    B --> M["组装上下文<br/>cosmos 轮次 + Aliya 记忆"]
+    E(["收信封"]) --> BURST["按会话合并连发消息<br/>静默窗口 + typing 感知"]
+    BURST --> M["组装上下文<br/>cosmos 轮次 + Aliya 记忆"]
     M --> L["LLM chat_tools<br/>普通 16 / 主动 12 / 活动 7 个工具<br/>+ MCP 与技能工具"]
     L --> T{"有 tool_calls?"}
-    T -->|"有"| X["顺序执行工具<br/>结果回填"]
+    T -->|"有"| X["顺序执行工具<br/>结果回填；send_message 立即投递"]
     X --> R{"未超 6 轮?"}
     R -->|"是"| L
-    R -->|"否"| F["失败提示：system 消息<br/>不算 Aliya 回复"]
-    T -->|"没有"| S{"调过 send_message?"}
-    S -->|"是"| P["出站检查 → 投递"]
-    S -->|"否"| B["失败提示：system 消息"]
-    F --> N["终端按 system 投递"]
-    B --> N
-    P --> MEM["写 turns.jsonl<br/>更新 AliyaContext"]
+    R -->|"否"| FAIL["失败提示：system 消息<br/>不算 Aliya 回复"]
+    T -->|"没有"| S{"本回合已发送过?"}
+    S -->|"是"| MEM["写 turns.jsonl<br/>更新 AliyaContext"]
+    S -->|"否"| C{"有最终正文?"}
+    C -->|"有"| P["出站检查 → 投递"]
+    C -->|"没有"| FAIL
+    P --> MEM
+    FAIL --> N["终端按 system 投递"]
 
     style L fill:#fff8e1,stroke:#e0c068
 ```
 
-**没有意图分类。** 她是否调度，由是否调用 `dispatch_task` 体现；是否回复，由是否调用 `send_message` 体现。cosmos 不再预先判断 `chat` / `task` / `query`。
-
-工具调用顺序执行，最多 6 轮；`send_message` 可多次调用，每条单独投递。
+她是否调度，由是否调用 `dispatch_task` 体现；是否回复，由是否调用 `send_message` 体现。
+工具调用顺序执行，最多 6 轮；`send_message` 可多次调用，每条单独投递（详见 §5.4）。
+若模型未调用 `send_message` 而直接返回正文，Runner 会把该正文作为一条发出；已经发送过则最终正文不再补发。
+空回复按失败处理：用户回合补一条 `system` 提示，不算她的回复。
 
 回合失败（超时、异常、空回复或超轮次）时，用户回合只补一条 `system` 提示
 （`reply.fallback_text`）：它不写 `turns.jsonl`、不计入 Aliya 消息统计，也不会被当成她说的话。
@@ -304,6 +322,17 @@ flowchart TD
 不通过 `read_file`、`see_desktop` 或任何 RPC 暴露；工作区沙箱根是 `data/Aliya/workspace`，
 与这两个文件物理隔离。cosmos 只能看到 `AliyaContext` 里她主动上报的
 `location / location_name / activity / comms / free_minutes / since_minutes / interruptibility / energy`。
+
+### 5.4 发送多条消息
+
+- **多次调用逐条投递**：`send_message` 每次调用立即走完整出站链路，不聚合、不缓冲；同一轮 LLM 返回多个工具调用时按顺序逐个执行，跨工具轮继续调用也逐条发出。cosmos 不合并她的连续消息、不补过渡句。
+- **兜底路径**：若模型没有调用 `send_message`，但最后一轮直接返回了正文，Runner 会把该正文作为一条发出；如果本回合已经发过（`turn.sent=true`），最终正文只留作对话记录、不再投递；什么都没发出时，用户回合补一条 `system` 失败提示。
+- **按回合来源分流**：
+  - 用户回合 / 活动回合 → `deliver`，逐条直发；
+  - 事件回合 → `notify`，受免打扰与输入状态影响，可能延迟投递，不占主动节奏；
+  - 主动回合 → `send_proactive`，一个回合只在第一次成功发送时记一次主动节奏；但通道按 `terminal.proactive.min_interval_seconds`（默认 3600s）对每次调用计时，同一主动回合的后续发送默认会被拒绝（`too_frequent`），失败结果回填给模型。
+- **超长单条**：`reply.max_chars_per_message` 默认 0（不截断），到 cosmos 后由 `deliver` 按 `desktop.max_content_chars`（当前 2000 字）分段并标 `part_index/part_total`；Aliya 本地记忆保存每次 `send_message` 的原文，cosmos 的 `ConversationContext` 只记首段（见 [terminal.md](cosmos/terminal.md#62-格式化规则)）。
+- **出站检查**：每条发送前单独跑 `postcheck`（旁白/工程词/内部 id/状态泄漏）；命中先让模型重写一次，仍命中的部分按清洗结果发送，空文本放弃发送。
 
 ---
 
@@ -464,7 +493,11 @@ agent:
 | 用户 1 秒内连发三条 | 静默窗口后合并成一个回合，只回一次 |
 | 用户仍在输入（`typing.is_typing=true`） | 推迟起回合，停止输入后再合并回复 |
 | 命中危机词（如「不想活」） | 跳过合并窗口，立即起回合 |
+| 合并窗口内达到条数上限 | 立即起回合，剩余消息进入下一轮 |
 | 两个会话的消息几乎同时到达 | 各自起回合，不混进同一段提示词 |
+| 合并回复后重启 | 整批消息已登记 answered，不重放 |
+| 同一回合多次调用 `send_message` | 每条单独投递，不合并成一条 |
+| 一个主动回合连发几句 | 只计一次主动开口 |
 | 连续多条短句（Aliya → 用户方向） | 每条单独投递，不被合并成一段 |
 | 链路中断 | 不调用 `send_message`，消息进 outbox |
 | 问她「在干嘛」 | 回复来自 `activity.json` 的 `current.title`，不是时段文案 |
@@ -488,6 +521,8 @@ agent:
 | 短句被合并成长段 | 通道把连续消息拼成一条 | 关掉合并（`split_messages: as_is`） |
 | 用户连发被分成两次回复 | 静默窗口太短，或 typing 事件没到达 | 调大 `inbound.merge_window_seconds`；确认 `presence.changed` 订阅正常 |
 | 单条消息首响变慢 | 起回合前固定等静默窗口 | 调小 `inbound.merge_window_seconds`（默认 0.8s） |
+| 主动回合第二条 `send_message` 失败 | 通道按每次 `send_proactive` 计算 `min_interval_seconds`（默认 3600s），后续调用返回 `too_frequent` | 主动回合只发一条，或调小最小间隔 |
+| 长消息在 cosmos 对话历史里只剩第一段 | `deliver` 分段后 `ConversationContext` 只记首段 | 尽量分条发送，或把单条控制在 `desktop.max_content_chars`（2000 字）以内 |
 | 句号被删、断句被重排 | 通道做了「规范化」 | 保留标点，只做分段与脱敏 |
 | 出现括号旁白 | 模型模仿小说写法 | 提示词与人设都明确禁止，测试兜底 |
 | 说出「检测到你…」 | 用了 `readable` 原文 | 状态只影响行为，不进文本 |

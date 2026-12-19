@@ -41,7 +41,7 @@
 | `ControlService` | Aliya 控制面 | 以上全部 |
 | `ControlServerService` | 控制面 UDS/NDJSON 端点：握手、RPC、入站与事件推送 | `ControlService`、`ClockService`、`AgentSettings` |
 
-依赖成链：`ControlServerService → ControlService → TerminalService → DispatchService → RuntimeService → RegistryService`。启动顺序由 `ServiceManager` 按类型自动分层，不要手工排序。
+依赖成链：`ControlServerService → ControlService → TerminalService → DispatchService → AgentRuntimeService → AgentRegistryService`。启动顺序由 `ServiceManager` 按类型自动分层，不要手工排序。
 
 `AgentRegistryService` 不依赖任何 LLM 服务：注册与查询是纯数据操作，测试时可脱离模型单独跑。
 

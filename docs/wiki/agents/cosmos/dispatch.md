@@ -9,7 +9,7 @@ Aliya 有三种方式让子 agent 干活：在桌面上点击、说一句话、�
 | 入口 | 触发方式 | 已知信息 | 典型场景 |
 | --- | --- | --- | --- |
 | 桌面点击 | Aliya 选中卡片 → `invoke_agent(id, params)` | 目标 agent 确定 | 明确知道要用哪个工具 |
-| 自然语言 | Aliya 说 / 用户说的任务经 Aliya 转述 | 只有文本 | 不确定该用哪个 agent |
+| 自然语言 | 用户说的任务经 Aliya 转述，或 Aliya 直接用自然语言描述 | 只有文本 | 不确定该用哪个 agent |
 | 显式调用 | Aliya 用代码调 `dispatch(intent)` | 自己组装 | 组合流程、条件分支 |
 
 对 Aliya 来说，前两者只是「界面」与「语言」的差别；对 cosmos 来说，差别只体现在 `Resolve` 阶段。
@@ -94,7 +94,7 @@ type DispatchDecision = Literal[
 | `params` 符合 `params_schema` 的顶层结构 | `AgentInvokeError` |
 | 并发未超限或可排队 | `AgentBusyError` |
 
-显式入口**不做语义匹配**。Aliya 说用哪个就用哪个，选错了是 Aliya 的判断，cosmos 不替它纠正。
+显式入口**不做语义匹配**。Aliya 说用哪个就用哪个，选错了是 Aliya 的判断，cosmos 不替她纠正。
 
 ### 3.2 自然语言入口
 
@@ -168,14 +168,14 @@ class MatchResult(BaseModel):
 
 | 模式 | 行为 | 适用 |
 | --- | --- | --- |
-| `suggest`（默认） | 生成 `DispatchPlan` 后返回给 Aliya，等它调用 `invoke_plan(plan)` | 有副作用、成本高、语义模糊的任务 |
+| `suggest`（默认） | 生成 `DispatchPlan` 后返回给 Aliya，等她调用 `execute_plan(plan)` | 有副作用、成本高、语义模糊的任务 |
 | `auto` | `confidence ≥ auto_threshold` 且 `decision ∈ {single, parallel}` 时直接提交 | 高频、低风险、语义清晰的任务 |
 
 `auto` 的额外约束：
 
 - 只在 `mode=auto` 且 `decision` 为 `single` / `parallel` 时生效。`clarify` / `rejected` 永远走 `suggest`。
 - 参数不完整时即使置信度高也不自动执行。
-- 提交后仍推 `agent.submitted` 给 Aliya，让它知道发生了什么（**自动不等于静默**）。
+- 提交后仍推 `agent.submitted` 给 Aliya，让她知道发生了什么（**自动不等于静默**）。
 
 ---
 

@@ -335,7 +335,7 @@ agent:
     #   card.execution：timeout_seconds（>0，默认 120）/ max_concurrent（>=1）/
     #     queue（并发满时是否排队）/ cancel_on_supersede（新任务是否取消同会话旧任务）/
     #     retryable（失败是否允许重新提交）/ heartbeat_seconds（>0，默认 30，超时判 stalled）。
-    #   card.permissions：read_presence / presence_fields / notify_user / read_conversation。
+    #   card.permissions：read_presence / presence_fields。
     agents:
       - id: echo
         module: agent.cosmos.registry.echo
@@ -357,7 +357,7 @@ agent:
             - input: 帮我回显一句话
           desktop: {group: general, order: 100, pinned: false, visible: true}
           execution: {timeout_seconds: 30, max_concurrent: 1, queue: true}
-          permissions: {read_presence: false, notify_user: false, read_conversation: false}
+          permissions: {read_presence: false}
       # ---------- 真实业务工具 ----------
       # 路径沙箱、敏感文件拦截与写入上限都在各 handler 内部实现（08 章 7 节）。
       - id: edit
@@ -387,7 +387,7 @@ agent:
             - input: 把笔记里那句过时的话改掉
           desktop: {group: dev, order: 10, pinned: false, visible: true}
           execution: {timeout_seconds: 60, max_concurrent: 1, queue: true, retryable: true}
-          permissions: {read_presence: false, notify_user: false, read_conversation: false}
+          permissions: {read_presence: false}
       - id: search
         module: agent.cosmos.registry.search
         handler: handle
@@ -414,7 +414,7 @@ agent:
             - input: 列出所有 md 文件
           desktop: {group: dev, order: 20, pinned: false, visible: true}
           execution: {timeout_seconds: 60, max_concurrent: 2, queue: true, retryable: true}
-          permissions: {read_presence: false, notify_user: false, read_conversation: false}
+          permissions: {read_presence: false}
       - id: run
         module: agent.cosmos.registry.run
         handler: handle
@@ -439,7 +439,7 @@ agent:
             - input: 对工作区里的文件跑 ruff 检查
           desktop: {group: dev, order: 30, pinned: false, visible: true}
           execution: {timeout_seconds: 300, max_concurrent: 1, queue: true, retryable: true}
-          permissions: {read_presence: false, notify_user: false, read_conversation: false}
+          permissions: {read_presence: false}
       - id: web
         module: agent.cosmos.registry.web
         handler: handle
@@ -464,4 +464,4 @@ agent:
             - input: 读一下这个链接说了什么
           desktop: {group: web, order: 10, pinned: false, visible: true}
           execution: {timeout_seconds: 60, max_concurrent: 2, queue: true, retryable: true}
-          permissions: {read_presence: false, notify_user: false, read_conversation: false}
+          permissions: {read_presence: false}

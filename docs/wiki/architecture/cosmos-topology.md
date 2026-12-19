@@ -93,7 +93,7 @@ type LinkState = Literal["up", "unstable", "down"]
 | 中断期不丢消息 | 双向都进持久队列，恢复后按序重放 |
 | 中断期不推主动消息 | Aliya 的「想说话」留到恢复后，由她重新判断 |
 | 恢复必有事件 | 推 `link.state.changed`，Aliya 据此决定是否续上之前的话头 |
-| 不向 Aliya 解释原理 | 她理解成「进行曲率航行时通信会断」，不能说「同步器带宽不足」 |
+| 不向 Aliya 解释原理 | 在她的理解里，曲率航行时通信会断；不能说「同步器带宽不足」 |
 
 `LinkState` 由通道层判定（心跳、延迟、显式信号），`TerminalService` 只消费。人设层面它对应「曲率航行期间通讯中断」，工程层面它就是一次可控的长时间断链。
 
@@ -109,7 +109,7 @@ type LinkState = Literal["up", "unstable", "down"]
   → MessageBus.publish(aliya, message)
 ```
 
-用户消息**永不到达子 agent**。cosmos 不再做意图分类，所有消息先到 Aliya，由 Aliya 决定如何回应或是否调度。
+用户消息**永不到达子 agent**。所有消息先到 Aliya，由 Aliya 决定如何回应或是否调度。
 
 ### 3.2 Aliya → 用户
 
@@ -145,7 +145,7 @@ Aliya 指令（点击 / 自然语言 / 显式调用）
   → TerminalService 推给 Aliya（附可解读摘要）
 ```
 
-子 agent 的结果**先回 Aliya，再由 Aliya 决定怎么告诉用户**。例外：纯进展类通知（"已开始处理"）可由 cosmos 直接投递，但必须走 `TerminalService` 的格式化通道，内容限于进度与状态，不含结论。
+子 agent 的结果**先回 Aliya，再由 Aliya 决定怎么告诉用户**。例外：纯进展类通知（「已开始处理」）可由 cosmos 直接投递，但必须走 `TerminalService` 的格式化通道，内容限于进度与状态，不含结论。
 
 ### 3.5 世界推理 → Aliya
 

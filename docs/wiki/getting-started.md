@@ -16,7 +16,7 @@ ALIYA_CONTROL_TOKEN=dev uv run python -m agent.cosmos.app
 # 另开终端，启动 Aliya（先 cosmos 后 Aliya）
 ALIYA_CONTROL_TOKEN=dev uv run python -m agent.aliya.app
 
-# 或者：用终端通道直接对话（CLI 即 cosmos，替代上面第一条命令）
+# 或者：用终端通道直接对话（CLI 即 cosmos，替代上面启动主 agent 的命令）
 ALIYA_CONTROL_TOKEN=dev uv run python -m agent.cosmos.cli
 ```
 

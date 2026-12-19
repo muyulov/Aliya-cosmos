@@ -26,7 +26,7 @@ log.info("用户回合已入队", 参与者="qq:6329133635628374381", 已取消�
 
 级别后面的 `dispatcher.py:42` 是调用点来源（文件:行号），由 `log.source` 控制，默认开启。它由日志门面自动跳过自身与包装层得到，不需要调用点手写；`Service.log_error` 这类包装也会把来源落在真正调用它的业务代码上。压日志体积或对接固定格式采集时设 `log.source: false`。
 
-颜文字按级别自动选择，也可用 `face=` 指定，常量表在 `core/logger/faces.py`。`log.json: true` 时改为单行 JSON，字段平铺，便于日志采集；`time` / `level` / `message` / `face` / `exception` / `source` 是保留键，业务字段与它们同名时以保留键为准（单行与树形格式没有这个限制——业务字段独立于元数据，不与之混排）。
+颜文字按级别自动选择，也可用 `face=` 指定，常量表在 `core/logger/faces.py`。`log.json: true` 时改为单行 JSON，字段平铺，便于日志采集；`time` / `level` / `message` / `face` / `exception` / `source` 是保留键，JSON 模式下业务字段与它们同名时以保留键为准（单行与树形布局没有这个限制——业务字段独立于元数据，不与之混排）。
 
 `log.color` 控制控制台着色（时间戳暗灰、级别与消息按级别上色、字段名暗灰），`always` 可在 IDE 输出窗、CI 面板这类拿不到 `isatty` 的地方强制打开。**颜色只进控制台**：文件 sink 永远不写着 ANSI 转义序列。
 

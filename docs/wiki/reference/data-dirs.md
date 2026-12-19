@@ -10,9 +10,8 @@
 | `data/prompt/Aliya.charter.md` | 人格章程（可见部分进 prompt，实现约束不进） | 是 |
 | `data/skills/<name>/SKILL.md` | 技能目录 | 是 |
 | `data/world/ship.json` | 船图：舱室、相邻、步行秒数、信号等级 | 是 |
-| `data/state/` | cosmos 本地运行时状态 | 否（仅 README 被跟踪） |
+| `data/state/` | cosmos 本地运行时状态 | 否（仅放行 `README.md`） |
 | `data/Aliya/` | Aliya 的记忆、生活状态与工具区 | 否 |
-| `data/memory/` | 记忆层数据库数据（Qdrant / TigerGraph） | 否 |
 
 ## 配置
 

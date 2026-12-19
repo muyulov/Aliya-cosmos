@@ -18,7 +18,7 @@ ALIYA_WORKSPACE = Path("data/Aliya/workspace")
 
 #: 整段禁区：目录名或目录相对路径命中即拒绝
 SENSITIVE_DIRS: frozenset[str] = frozenset(
-    {".git", ".env", "data/state", "data/memory", "data/Aliya", "agent/aliya/data", "logs"}
+    {".git", ".env", "data/state", "data/Aliya", "agent/aliya/data", "logs"}
 )
 #: 具体文件命中即拒绝（可含相对路径）
 SENSITIVE_FILES: frozenset[str] = frozenset({"data/mcp.json", ".git-credentials"})

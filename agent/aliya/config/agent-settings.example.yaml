@@ -68,7 +68,6 @@ agent:
     # ---------- 工具偏好 ----------
     tools:
       prefer_agents: [edit, search, run, web] # 写进提示词的优先工具列表；不改变实际注册结果
-      ask_before_write: true # 预留开关：写入前询问；当前实现未读取该字段
       max_parallel_dispatch: 2 # 提示词里建议的最大并行下发数（>=1），不是强制并发上限
       mcp_enabled: true # data/mcp.json；空的 mcpServers 不连任何 server
       skills_enabled: true # data/skills/*/SKILL.md；只进索引，正文按需读取

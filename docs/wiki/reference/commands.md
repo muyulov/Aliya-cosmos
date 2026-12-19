@@ -31,16 +31,6 @@
 | 构建 | `uv run mkdocs build` |
 | 严格构建（链接与导航校验） | `uv run mkdocs build --strict` |
 
-## 本地依赖数据库
-
-| 目的 | 命令 |
-| --- | --- |
-| 启动 | `docker compose -f docker/docker-compose.yml up -d` |
-| 停止 | `docker compose -f docker/docker-compose.yml down` |
-
-!!! note
-    这套编排供记忆层使用，当前 `core/memory` 尚未实现，主流程不依赖它。详见[部署](../operations/deploy.md#3-本地依赖数据库)。
-
 ## 世界推理校准
 
 ```bash

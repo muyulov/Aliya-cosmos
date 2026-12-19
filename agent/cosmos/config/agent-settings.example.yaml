@@ -254,5 +254,3 @@ agent:
           permissions:
             read_presence: false
             presence_fields: []
-            notify_user: false
-            read_conversation: false

@@ -43,31 +43,9 @@ world.set_port(port)
 - 投递语义：默认至少一次（at-least-once），消费方按 `event_id` 去重。
 - 时钟偏差：以 cosmos 侧时间戳为准，Aliya 侧不自行生成排序依据。
 
-## 3. 本地依赖数据库
-
-`docker/docker-compose.yml` 编排两个本地数据库，供记忆层使用：
-
-```bash
-docker compose -f docker/docker-compose.yml up -d
-docker compose -f docker/docker-compose.yml down
-```
-
-| 服务 | 镜像 | 端口 | 数据目录 |
-| --- | --- | --- | --- |
-| `qdrant` | `qdrant/qdrant:latest` | 6333（REST）/ 6334（gRPC） | `data/memory/qdrant` |
-| `tigergraph` | `tigergraph/community:4.2.2` | 9000（REST++）/ 14240（GraphStudio）/ 14022（SSH） | `data/memory/tigergraph` |
-
-端口与密钥可在 `docker/.env` 覆盖，参考 `docker/.env.example`；两个库的地址要与 `data/config/cosmos.yaml` 的 `memory` 段保持一致。
-
-!!! warning "与当前代码状态不符"
-    compose 文件与注释指向 `core/memory`，但当前 `core/` 下**没有** `memory` 模块，`cosmos.yaml` 也没有 `memory` 配置段。这套编排属于为记忆层预留的基础设施，尚未接入代码。启动主流程不需要它。
-
-## 4. 生产注意事项
+## 3. 生产注意事项
 
 | 项 | 建议 |
 | --- | --- |
-| 镜像版本 | 生产环境锁定具体 tag，不要用 `latest` |
-| 鉴权 | Qdrant 默认无鉴权，只监听回环或内网；开启后 `QDRANT_API_KEY` 与 `cosmos.yaml` 保持同值 |
-| 数据落盘 | `data/memory/` 已在 `.gitignore` 中忽略，需单独备份 |
 | 控制面令牌 | `ALIYA_CONTROL_TOKEN` 只从进程环境变量读，`.env` 不会注入 `os.environ`；服务端与客户端必须同值 |
 | 日志 | 按天轮转，默认保留 7 天；长期采集请另接 sink |

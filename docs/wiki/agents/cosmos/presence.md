@@ -118,11 +118,11 @@ class MoodInfo(BaseModel):
 | --- | --- |
 | 必须有证据 | 只在用户发了消息后更新；无消息时沿用旧值但 `stale=true`，超过 30 分钟回落为 `unknown` |
 | 必须给置信度 | 低于 `min_confidence`（默认 0.5）时不给结论，只标 `unknown` |
-| 两种来源 | `decision`：`core.decision` 的 `score()` 批量打分（便宜、快）；`llm`：`core.llm.chat_structured` 结构化输出（准、贵）。`explicit`：用户自己说了「我今天很累」 |
+| 三种来源 | `decision`：`core.decision` 的 `score()` 批量打分（便宜、快）；`llm`：`core.llm.chat_structured` 结构化输出（准、贵）；`explicit`：用户自己说了「我今天很累」 |
 | `explicit` 优先 | 用户明说的情绪覆盖模型判断 |
 | 不落日志 | 情绪数值只存在于内存快照，不进日志、不进磁盘 |
 
-`core.decision` 的 `confidence` 跨后端不可比（Jev 与 Laya 算法不同），阈值必须按 `result.backend` 分别校准，见 README「判断层」。
+`core.decision` 的 `confidence` 跨后端不可比（Jev 与 Laya 算法不同），阈值必须按 `result.backend` 分别校准，见[判断层](../../capabilities/decision.md)。
 
 ### 2.5 任务上下文
 
@@ -244,7 +244,7 @@ type PresenceTone = Literal["calm", "engaged", "waiting", "away", "unknown"]
 | 边界 | 规则 |
 | --- | --- |
 | 默认不显示情绪 | `panel.show_mood=false`：情绪字段仍在快照里，但不进常驻面板。她想知道可以问（`get_presence()`），但不主动推给她 |
-| 只显示通信中可见的线索 | 在不在、在不在打字、多久没消息、是不是在等结果。这三类之外的字段默认折叠 |
+| 只显示通信中可见的线索 | 在不在、有没有在打字、多久没消息、是不是在等结果。这些线索之外的字段默认折叠 |
 | 她可以关 | `ControlService.set_presence_visibility(fields)`：她可以要求「别让我看这个」，cosmos 立即停止推送该字段，且不解释原因 |
 
 为什么情绪默认不进面板：她反感被窥探，也就不会盯着别人的情绪数值看。真要用，也应该像人一样——从一句「今天有点累」里听出来，而不是从一条曲线里读出来。
@@ -290,7 +290,7 @@ class PresenceChanged(BaseModel):
     at: datetime
 ```
 
-推 `snapshot` 全量而不是只推 diff：字段之间有关联（如 `online` 变化会连带 `activity`），只给 diff 会迫使消费方自己拼状态，容易拼错。体积不是问题——一个快照不到 1KB，5 分钟才推几次。
+推 `snapshot` 全量而不是只推 diff：字段之间有关联（如 `online` 变化会连带 `activity`），只给 diff 会迫使消费方自己拼状态，容易拼错。体积不是问题——一个快照不到 1KB，推送频率本身很低。
 
 ### 4.3 订阅方式
 
@@ -394,9 +394,9 @@ cosmos 不做「该不该主动说话」的判断。它只负责：**把状态�
 | 快照超过 `ttl_seconds` 未被刷新 | `readable.stale=true`，文案加「（状态可能已过期）」 |
 | `PresenceService` 未启动 | `get_presence()` 返回 `unknown` 快照，不抛错 |
 | 情绪模型不可用（decision/llm 都未配） | `source="none"`，`available=false`，`readable` 不含情绪描述 |
-| 所有字段都不可用 | `summary="用户状态未知"`，`hint="按最保守策略处理"` |
+| 所有字段都不可用 | `summary="不知道你现在什么情况"`，`hint="按最保守的来"` |
 
-**降级的第一原则是不 pretending（不假装知道）**。宁愿 Aliya 看到「未知」，也不要它基于瞎猜去做主动打扰。
+**降级的第一原则是不假装知道**。宁愿 Aliya 看到「未知」，也不要她基于瞎猜去做主动打扰。
 
 ---
 

@@ -3,7 +3,7 @@
 
 技术栈：Python 3.12+、uv、pydantic、PyYAML、loguru、openai、httpx2、ruff、pytest。
 
-## 按目标找入口A
+## 按目标找入口
 
 | 我想…… | 从这里开始 |
 | --- | --- |

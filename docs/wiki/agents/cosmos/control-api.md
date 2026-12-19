@@ -114,7 +114,7 @@ class AgentDetail(BaseModel):
 | 布局偏好持久化 | 写入 `data/state/desktop.json`，重启保留 |
 | 不存在 / 已注销的 agent | `AgentNotFoundError`；`disabled` 的仍可查详情 |
 
-Aliya **不能**通过 `patch_layout` 改变 `visible=false` 的条目——可见性是注册元数据，不是用户偏好。它只能调顺序、分组、置顶、折叠。
+Aliya **不能**通过 `patch_layout` 改变 `visible=false` 的条目——可见性是注册元数据，不是用户偏好。她只能调顺序、分组、置顶、折叠。
 
 ---
 
@@ -212,6 +212,8 @@ async def history(self, session_id: str, limit: int = 20) -> list[TerminalMessag
 | `send_proactive()` | 是（全部策略） | 主动发起对话；受最小间隔、免打扰与未回应退避约束，不设数量上限 |
 
 `deliver()` 不节流是刻意的：用户问了一句，Aliya 必须能回答。节流只作用于「Aliya 单方面想说」的场景。
+
+每次 `deliver()` / `notify()` / `send_proactive()` 调用对应一条独立消息，超长时由终端按 `desktop.max_content_chars` 分段并标记 `part_index/part_total`；多次调用不会被合并。主动回合连续多次调用 `send_proactive()` 时，第一次成功后会刷新最小间隔，后续调用默认返回 `too_frequent`。
 
 `kind="system"` 只用于回合失败提示：终端不把它写进对话轮次，也不计入 Aliya 消息统计，客户端应作为系统提示展示。
 

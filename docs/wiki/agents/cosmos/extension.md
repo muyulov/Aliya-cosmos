@@ -12,7 +12,7 @@ cosmos 的扩展只有两类：**加一个子 agent** 和 **加一种状态**。
 | --- | --- | --- |
 | 1 | 想清楚能力边界：做什么、不做什么、输入需要哪些必填参数 | 一段 `description` 草稿 |
 | 2 | 定义 `params_schema`（JSON Schema object） | 参数契约 |
-| 3 | 实现 `async def handle(request, ctx) -> AgentResult` | handler，遵循 [08](subagent.md) |
+| 3 | 实现 `async def handle(request, ctx) -> AgentResult` | handler，遵循[子 agent 接口规范](subagent.md) |
 | 4 | 填 `AgentCard`：`id` / `name` / `icon` / `summary` / `description` / `capabilities` / `examples` | 卡片 |
 | 5 | 填 `desktop`：`group` / `order` / `pinned` | 桌面位置 |
 | 6 | 填 `execution`：超时、并发、排队、是否可重试 | 执行策略 |
@@ -70,7 +70,7 @@ cosmos 的扩展只有两类：**加一个子 agent** 和 **加一种状态**。
 | 6 | 加配置开关 | 与字段一一对应，可单独关闭 |
 | 7 | 决定是否进 `WorldInput` | 只进结论性信号，不进整份快照 |
 | 8 | 补测试：可用 / 不可用 / 陈旧 / 关闭 | 四种状态都要覆盖 |
-| 9 | 更新 [04](presence.md) 的字段表与规则表 | 文档是契约 |
+| 9 | 更新[用户状态线索](presence.md)的字段表与规则表 | 文档是契约 |
 
 ### 2.2 硬性要求
 
@@ -110,7 +110,7 @@ cosmos 的扩展只有两类：**加一个子 agent** 和 **加一种状态**。
 | 小写点分，`域.对象.动作` | `agent.state.changed` |
 | 状态变化用 `changed` | `presence.changed` |
 | 一次性结果用名词 | `agent.result`、`world.inference` |
-| 不用动词开头 | 不写 `notify_user` |
+| 不用动词开头 | 不写 `notify.user` 这类动词开头式 |
 
 事件的 `sequence` 在同一主题内递增，跨主题不保证有序。消费方必须按 `event_id` 去重。
 
@@ -193,7 +193,7 @@ cosmos 的扩展只有两类：**加一个子 agent** 和 **加一种状态**。
 | --- | --- | --- |
 | 让子 agent 直接给用户发消息 | 绕过 Aliya 与脱敏，人格分裂 | 子 agent 返回 `message`，由 Aliya 转述 |
 | 让世界推理触发调度 | 参谋变成指挥官，责任无法归属 | 输出 `action_windows`，由 Aliya 决策 |
-| 给 Aliya 开注册权限 | 等于让它给自己造工具、扩权限 | 走部署配置 |
+| 给 Aliya 开注册权限 | 等于让她给自己造工具、扩权限 | 走部署配置 |
 | 让 cosmos 合并多 agent 的结论 | 通道替决策者下判断 | 只汇总状态，内容交 Aliya |
 | 用用户状态做画像与推荐 | 越界，且难以撤回 | 只做即时协作所需的判断 |
 | 把 agent 桌面暴露给用户 | 内部编排细节外泄 | 用户侧只看到任务与结果 |

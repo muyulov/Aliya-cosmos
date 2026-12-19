@@ -174,7 +174,7 @@ sequenceDiagram
 
     U->>T: 帮我把 logger 里的 log 都换成 logger，顺手更新测试
     T->>P: touch() 更新活跃度
-    T->>A: InboundEnvelope（终端不做意图分类）
+    T->>A: InboundEnvelope
     A->>D: plan(intent)，mode=suggest
     D->>D: registry.match() → [edit 0.82, test 0.41]
     D->>D: LLM 精排 + 拆解<br/>tasks=[改日志, 更新测试]<br/>depends_on=[0]
@@ -378,4 +378,4 @@ sequenceDiagram
 | 状态是「可解读表述 + 原始字段」双轨 | 程序用原始字段，Aliya 读 `readable` |
 | 推送都是事件，没有轮询 | Aliya 不主动拉取进度，只订阅 |
 | 失败不中断主链路 | 单任务失败、推演超时都不影响对话 |
-| 决策权在 Aliya | cosmos 只给计划、建议、状态，不替它拍板 |
+| 决策权在 Aliya | cosmos 只给计划、建议、状态，不替她拍板 |

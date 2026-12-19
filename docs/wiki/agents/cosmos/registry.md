@@ -91,12 +91,8 @@ class AgentCard(BaseModel):
 | --- | --- | --- |
 | `read_presence` | `false` | 是否允许读取用户状态的**授权子集**（默认连摘要都不给） |
 | `presence_fields` | `[]` | 允许的字段名，见 [presence.md](presence.md#2-字段模型) |
-| `notify_user` | `false` | 是否允许请求 cosmos 向用户发进展通知 |
-| `read_conversation` | `false` | 是否允许读取对话上下文（默认不给，子 agent 只需 `AgentRequest`） |
 
-`read_presence` 已由 `AgentContext.read_presence()` 在运行时执行；`notify_user` 与
-`read_conversation` 目前仍是预留字段，cosmos 不向子 agent 提供对应入口，保持「子 agent
-不直连用户、不读对话」的硬边界。
+`read_presence` 已由 `AgentContext.read_presence()` 在运行时执行，只返回 `presence_fields` 白名单内的字段。
 
 编辑类 agent 的合理配置是全部 `false`：它只需要拿到「改哪个文件、改成什么」，不需要知道用户是谁、心情如何。
 
@@ -156,7 +152,7 @@ agent:
             - input: "新建 notes/todo.md，写上三条待办"
           desktop: {group: dev, order: 10}
           execution: {timeout_seconds: 60, max_concurrent: 1, queue: true, retryable: true}
-          permissions: {read_presence: false, notify_user: false}
+          permissions: {read_presence: false}
 ```
 
 ### 3.2 代码注册
@@ -196,7 +192,7 @@ registry.register(
 | --- | --- | --- |
 | 部署配置 | 能 | 主路径 |
 | 管理面 / 运维接口 | 能 | 需 `allow_runtime_registration: true` |
-| Aliya | **不能** | Aliya 是使用方，不是部署方；否则等于让它给自己造工具 |
+| Aliya | **不能** | Aliya 是使用方，不是部署方；否则等于让她给自己造工具 |
 | 子 agent | **不能** | 子 agent 不得扩展自己的权限边界 |
 
 ---
