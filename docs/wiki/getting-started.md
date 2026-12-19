@@ -85,7 +85,7 @@ core/
   logger/        日志层：颜文字、结构化上下文、单行/树形/JSON 格式化、sink 装配
   config/        配置层：YAML 骨架加载与占位符插值
   embedding/     向量层：单条 / 批量文本向量化
-  llm/           LLM 层：对话 / 流式 / 结构化 / 工具调用 / 多模态
+  llm/           LLM 层：对话 / 结构化 / 工具调用 / 多模态
   decision/      判断层：批量提问与 choice / score / noul 三原语
   agent/         Agent 工具层：工具声明与执行、Skill、MCP、系统提示拼装
 agent/

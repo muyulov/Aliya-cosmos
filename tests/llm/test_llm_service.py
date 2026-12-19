@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Literal, cast
 
 import httpx2
@@ -24,14 +23,11 @@ from openai import (
 from openai.types import CompletionUsage
 from openai.types.chat import (
     ChatCompletion,
-    ChatCompletionChunk,
     ChatCompletionMessage,
     ChatCompletionMessageToolCall,
     ChatCompletionMessageToolCallUnion,
 )
 from openai.types.chat.chat_completion import Choice
-from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
-from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message_tool_call import Function
 from pydantic import BaseModel, ValidationError
 
@@ -72,13 +68,7 @@ class _FakeCompletions:
         self.owner.calls.append(kwargs)
         if self.owner.error is not None:
             raise self.owner.error
-        if kwargs.get("stream"):
-            return self._chunks()
         return self.owner.completion
-
-    async def _chunks(self) -> AsyncIterator[ChatCompletionChunk]:
-        for chunk in self.owner.chunks:
-            yield chunk
 
 
 class _FakeChat:
@@ -94,13 +84,11 @@ class _FakeClient:
     def __init__(
         self,
         completion: ChatCompletion | None = None,
-        chunks: tuple[ChatCompletionChunk, ...] = (),
         error: Exception | None = None,
     ) -> None:
         self.calls: list[dict[str, object]] = []
         self.close_count: int = 0
         self.completion: ChatCompletion | None = completion
-        self.chunks: tuple[ChatCompletionChunk, ...] = chunks
         self.error: Exception | None = error
         self.chat: _FakeChat = _FakeChat(self)
 
@@ -176,16 +164,6 @@ def _completion(
         model="chat-m",
         object="chat.completion",
         usage=CompletionUsage(completion_tokens=2, prompt_tokens=1, total_tokens=3),
-    )
-
-
-def _chunk(text: str | None) -> ChatCompletionChunk:
-    return ChatCompletionChunk(
-        id="c1",
-        choices=[ChunkChoice(delta=ChoiceDelta(content=text), index=0)],
-        created=0,
-        model="chat-m",
-        object="chat.completion.chunk",
     )
 
 
@@ -322,7 +300,7 @@ async def test_vision端点没启用时不打扰chat() -> None:
     assert client.calls[0]["model"] == "vision-m"
 
 
-# ---- 对话与流式 ----
+# ---- 对话 ----
 
 
 async def test_chat返回正文() -> None:
@@ -360,16 +338,6 @@ async def test_content为None时报LLMResponseError() -> None:
 
     with pytest.raises(LLMResponseError):
         _ = await service.chat([user("在吗")])
-
-
-async def test_stream逐段产出且跳过空片段() -> None:
-    service = _service()
-    _attach(
-        service,
-        _FakeClient(chunks=(_chunk("你"), _chunk(None), _chunk("好"))),
-    )
-
-    assert [part async for part in service.stream([user("在吗")])] == ["你", "好"]
 
 
 # ---- 结构化输出 ----
@@ -417,7 +385,7 @@ async def test_json_object模式只传类型标记() -> None:
 
 
 async def test_结构化输出与工具调用也吃端点的max_tokens() -> None:
-    """结构化输出最怕输出被截断，max_tokens 不能只对 chat / stream 生效。"""
+    """结构化输出最怕输出被截断，max_tokens 不能只对 chat 生效。"""
     service = _service(chat=_endpoint(max_tokens=512))
     client = _FakeClient(completion=_completion('{"name": "苹果", "price": 1.5}'))
     _attach(service, client)
@@ -508,14 +476,6 @@ async def test_连接错误映射成LLMConnectionError() -> None:
 
     with pytest.raises(LLMConnectionError):
         _ = await service.chat([user("在吗")])
-
-
-async def test_流式错误同样走错误映射() -> None:
-    service = _service()
-    _attach(service, _FakeClient(error=_status_error(429)))
-
-    with pytest.raises(LLMRequestError):
-        _ = [part async for part in service.stream([user("在吗")])]
 
 
 # ---- 收尾 ----

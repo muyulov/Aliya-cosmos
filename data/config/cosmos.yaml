@@ -65,7 +65,7 @@ llm:
     api_key: ${DEEPSEEK_API_KEY:} # 冒号后为空：.env 里没配时取空串，该端点不可用
     model: global:deepseek-v4.1-flash # 该端点的模型名
     timeout: 60 # 单次请求超时（秒），必须为正数
-    retries: 2 # SDK 重试次数，>=0；0 关闭；流式响应一旦开始消费就不再重试
+    retries: 2 # SDK 重试次数，>=0；0 关闭
     structured_mode: json_object # 结构化输出模式：json_schema（默认，发送完整 schema 强约束）/ json_object（端点不支持 json_schema 时用，要求提示词里出现 json 字样）
     temperature: null # null = 不传该参数，用服务端默认；传浮点值则覆盖（常见范围 0~2）
     max_tokens: null # null = 不传该参数，用服务端默认；结构化输出建议给正整数，避免 JSON 被截断

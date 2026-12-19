@@ -1,6 +1,6 @@
 # LLM 层
 
-`LLMService` 把「调大模型」收成一个服务，业务代码不直接接触 SDK。五项能力：
+`LLMService` 把「调大模型」收成一个服务，业务代码不直接接触 SDK。四项能力：
 
 ```python
 from pydantic import BaseModel
@@ -30,9 +30,6 @@ async def main(svc: LLMService, picture_url: str) -> None:
     # 对话
     reply = await svc.chat([system("你是助手"), user("你好")])
 
-    # 流式：逐段产出，不自动拼接
-    parts = [part async for part in svc.stream([user("讲个故事")])]
-
     # 结构化输出
     item = await svc.chat_structured([user("苹果多少钱")], Item)
 
@@ -59,7 +56,7 @@ async def main(svc: LLMService, picture_url: str) -> None:
 | 不自动多轮 | `chat_tools` 只发一轮并返回 `tool_calls`，回传用 `assistant(tool_calls=...)` + `tool_result(...)`，循环由调用方写 |
 | chat / vision 两端点 | 两个端点各自带连接与采样参数，可指向同一服务也可分开接；端点只按 `endpoint=` 显式选（多模态传 `"vision"`），不给就走 chat——不按模型名自动切换。用 Chat Completions 而非 Responses API，因为兼容端点普遍只实现前者 |
 | 缺密钥不 fail fast | 端点没配 `api_key` 时只警告、不建客户端；两个端点全没配健康检查才 unhealthy，调用时才抛 `LLMConfigError` |
-| 重试交给 SDK | 超时与重试由端点的 `timeout` / `retries` 控制；流式一旦开始消费就不再重试，断流是否重放由调用方决定 |
+| 重试交给 SDK | 超时与重试由端点的 `timeout` / `retries` 控制 |
 | `json_object` 要提示词配合 | 该模式要求提示词里出现 json 字样，属调用方责任 |
 
 ## 错误

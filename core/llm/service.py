@@ -1,7 +1,7 @@
 """LLM 服务：把「调大模型」收成一个服务，业务代码不直接接触 SDK。
 
 约定：
-- 五项能力：chat / stream / chat_structured / chat_tools / 多模态。
+- 四项能力：chat / chat_structured / chat_tools / 多模态。
   多模态不单独开方法，由调用方给 chat 传 `endpoint="vision"`。
 - chat / vision 是两个端点，各持一个客户端。端点只按 `endpoint=` 显式选择，
   不给就走 chat；不按模型名自动切换。
@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import ClassVar, Literal, TypeVar, cast, override
@@ -135,7 +135,7 @@ async def _wrap_errors(endpoint: str, model: str) -> AsyncGenerator[None, None]:
 
 
 class LLMService(Service):
-    """LLM 服务：持有客户端，暴露五项调用能力。"""
+    """LLM 服务：持有客户端，暴露四项调用能力。"""
 
     name: ClassVar[str] = "llm"
 
@@ -269,55 +269,6 @@ class LLMService(Service):
             operation="chat",
         )
         return self._content(response)
-
-    async def stream(
-        self,
-        messages: Sequence[ChatCompletionMessageParam],
-        *,
-        endpoint: EndpointName | None = None,
-        model: str | None = None,
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-    ) -> AsyncIterator[str]:
-        """流式输出：逐段 yield 非空片段，不自动拼接。
-
-        SDK 明确「流已消费则不重试」，中途断流会直接抛错，是否重放由调用方决定。
-        """
-        client, slot, resolved = self._resolve_endpoint(model, endpoint)
-        self._log_start(
-            "stream",
-            slot,
-            resolved,
-            len(messages),
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
-        first_chunk_ms: float | None = None
-        chunk_count = 0
-        async with self._guard("stream", slot, resolved) as begin:
-            chunks = await client.chat.completions.create(
-                model=resolved,
-                messages=list(messages),
-                temperature=_pick(temperature, slot.temperature),
-                max_tokens=_pick(max_tokens, slot.max_tokens),
-                stream=True,
-            )
-            async for chunk in chunks:
-                delta = chunk.choices[0].delta.content if chunk.choices else None
-                if delta:
-                    if first_chunk_ms is None:
-                        first_chunk_ms = _elapsed_ms(begin)
-                    chunk_count += 1
-                    yield delta
-        self._log_done(
-            begin,
-            slot,
-            resolved,
-            None,
-            None,
-            operation="stream",
-            extra={"首包毫秒": first_chunk_ms, "片段数": chunk_count},
-        )
 
     async def chat_structured(
         self,
@@ -552,7 +503,7 @@ class LLMService(Service):
         """调用成功日志：只记操作 / 模型 / 端点 / 耗时 / token 用量，不记正文。
 
         兼容端点未必返回 usage，取不到就省略 token 字段，不因为没得记而报错。
-        `extra` 用于各操作自己的补充维度（流式的首包与片段数、结构化的 schema 名）。
+        `extra` 用于各操作自己的补充维度（结构化的 schema 名、工具调用的工具数）。
         """
         fields: dict[str, object] = {
             "操作": operation,

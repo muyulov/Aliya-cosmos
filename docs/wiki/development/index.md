@@ -85,7 +85,7 @@ for call in reply.tool_calls:
 
 - ReAct 循环本体与最大轮数策略
 - 会话历史、记忆、上下文裁剪
-- 流式工具执行与流式输出
+- 流式工具执行
 - 多工具并行执行与单工具超时
 - 自动重试、降级与熔断
 - MCP 的 resources / prompts / sampling / roots、动态工具刷新、OAuth、旧 SSE
