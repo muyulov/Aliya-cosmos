@@ -518,6 +518,8 @@ class AgentWorldCalibrationSettings(_AgentConfigNode):
     min_action_confidence: float = Field(default=0.45, ge=0, le=1)
     #: 校准报告路径；设置后启动时自动回填 temperature / min_salience
     report_path: str | None = None
+    #: 校准报告至少要有这么多条已核对样本才允许回填
+    report_min_samples: int = Field(default=20, ge=1)
     #: 在线预测可靠度文件；None 使用 state_dir/world_predictor.json
     predictor_path: str | None = None
     #: 可靠度的 EWMA 衰减：越大越只看近期
@@ -535,6 +537,8 @@ class AgentWorldLLMSettings(_AgentConfigNode):
 
     #: None 表示沿用 `llm.chat.model`
     model: str | None = None
+    #: 显著性低于该值的普通事件走轻量路径；tick / 好奇心始终走轻量路径
+    light_below_salience: float = Field(default=0.5, ge=0, le=1)
     #: None 表示跟随端点默认值
     temperature: float | None = Field(default=0.4, ge=0, le=2)
     #: 结构化输出上限。世界推理要写满 3 条假设 + 3 个行动窗口，
@@ -546,7 +550,7 @@ class AgentWorldSettings(_AgentConfigNode):
     """世界推理桥（07 章）。"""
 
     enabled: bool = False
-    #: 需要覆盖「首次调用 + 一次修复重试」；太短会让修复永远跑不完
+    #: 单次推演总预算；首次调用最多占一半，修复共享剩余预算
     infer_timeout_seconds: float = Field(default=30.0, gt=0)
     ttl_seconds: int = Field(default=600, ge=0)
     failure_backoff_seconds: int = Field(default=300, ge=0)

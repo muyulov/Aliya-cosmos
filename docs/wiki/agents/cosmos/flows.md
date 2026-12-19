@@ -256,7 +256,7 @@ sequenceDiagram
     W->>C: now()
     W->>P: 读取状态快照
     W->>W: 组装 WorldInput<br/>since_last=7380s · silence=123min<br/>active_hours 前 6 · 任务空闲
-    W->>WR: infer(WorldInput)，超时 10s
+    W->>WR: infer(WorldInput)，总预算 30s（首次最多 15s，修复共享剩余预算）
     WR-->>W: WorldInference(snapshot, 1–3 假设, 0–3 窗口)
     W->>W: 证据接地 + 温度校准 + 信念更新 + EFE + 缓存
     W-->>A: world.inference

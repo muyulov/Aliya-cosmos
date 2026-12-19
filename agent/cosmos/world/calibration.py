@@ -1,8 +1,9 @@
 """从 `world_trace.jsonl` 离线校准触发阈值、温度与轻量分类器。
 
-标签来自「下一轮推演的预测误差」：如果下一轮的 `prediction_error` 很低，
-说明上一轮结论对后续观测解释得好。这是无需用户标注的代理标签；等终端把
-主动消息的「回复/忽略」写回轨迹后，可以替换成真实反馈。
+标签来自「达到预测时域后核对的预测误差」：如果核对产生的
+`prediction_error` 很低，说明被核对的那轮结论对后续观测解释得好。
+这是无需用户标注的代理标签；只有带行为维度分项、且能指回来源的标签
+才参与校准，样本不足时返回默认参数而不是硬凑。
 
 用法：
 
@@ -20,7 +21,6 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import pairwise
 from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo
@@ -255,46 +255,59 @@ def _label_pairs(
     label_error: float,
     min_samples: int,
 ) -> tuple[list[tuple[TraceRecord, float]], str]:
-    """优先用下一轮误差做标签；样本不足时退回本轮误差。"""
+    """只从「明确核对过」的预测误差生成标签。
+
+    新轨迹用 `verified_predictions` 指回被核对的来源；旧轨迹没有这个字段时
+    仍按相邻两条配对，但会标成 `adjacent_fallback`，不会被启动期当作可信
+    校准回填。带行为维度分项是必要条件：只有链路误差的轨迹几乎总是低值，
+    不能作为「结论是否成立」的标签。样本不足时不校准。
+    """
+    by_id = {record.inference_id: record for record in records if record.inference_id}
     pairs: list[tuple[TraceRecord, float]] = []
-    for previous, following in pairwise(records):
+    used_legacy_fallback = False
+    for index, following in enumerate(records):
         if following.prediction_error is None:
             continue
-        # 只有链路这类恒常维度参与时，误差几乎总是低值，标签会全变成正例；
-        # 至少要有在线/回话之一，才值得作为「预测是否成立」的代理标签。
         if not _has_behavioral_dimension(following):
             continue
-        # 间隔太远就不构成「上一轮预测 → 下一轮观测」的因果对，
-        # 否则会把几天后的状态当成即时验证。
-        gap = (following.at - previous.at).total_seconds()
-        if gap < 0 or gap > MAX_PAIR_GAP_SECONDS:
-            continue
         label = 1.0 if following.prediction_error <= label_error else 0.0
-        pairs.append((previous, label))
-    # 样本足够时用下一轮误差做代理标签；不足时退回本轮自误差，
-    # 但会在报告里标成 self_error，提醒不要直接采信。
-    if len(pairs) >= min_samples:
-        return pairs, "next_inference"
-
-    fallback = [
-        (
-            record,
-            1.0 if record.prediction_error <= label_error else 0.0,
-        )
-        for record in records
-        if record.prediction_error is not None and _has_behavioral_dimension(record)
-    ]
-    return fallback, "self_error"
+        raw_sources = following.raw.get("verified_predictions")
+        if "verified_predictions" in following.raw:
+            # 新轨迹必须显式给出被核对的来源；字段存在但格式非法时不回退，
+            # 避免把来源不明的误差重新当成可信标签。
+            if not isinstance(raw_sources, list):
+                continue
+            sources = [
+                by_id[identifier]
+                for identifier in raw_sources
+                if isinstance(identifier, str) and identifier in by_id
+            ]
+        elif index > 0:
+            previous = records[index - 1]
+            # 旧轨迹没有来源字段，只能按相邻两条配对；标成 fallback，启动期不回填。
+            gap = (following.at - previous.at).total_seconds()
+            if 0 <= gap <= MAX_PAIR_GAP_SECONDS:
+                sources = [previous]
+                used_legacy_fallback = True
+            else:
+                sources = []
+        else:
+            sources = []
+        pairs.extend((source, label) for source in sources)
+    if len(pairs) < min_samples:
+        return [], "none"
+    return pairs, "adjacent_fallback" if used_legacy_fallback else "verified_prediction"
 
 
 def _has_behavioral_dimension(record: TraceRecord) -> bool:
     """轨迹里是否至少有一个「会变的行为维度」参与过误差。
 
-    旧轨迹没有 `prediction_breakdown`，保持旧行为（放行），避免历史样本失效。
+    没有 `prediction_breakdown` 的旧轨迹不再当作可信标签：`prediction_error`
+    曾经混入过信念误差，无法区分来源。
     """
     raw = record.raw.get("prediction_breakdown")
     if not isinstance(raw, dict) or not raw:
-        return True
+        return False
     return "online" in raw or "reply" in raw
 
 

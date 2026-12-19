@@ -39,3 +39,5 @@ python -m agent.cosmos.world.calibration \
   --out data/state/world_calibration.json \
   --model-out data/state/world_trigger_model.json
 ```
+
+报告只有 `label_source == "verified_prediction"` 且 `labeled >= report_min_samples` 时才会在启动期回填；`adjacent_fallback` 等旧轨迹回退来源会被拒绝。

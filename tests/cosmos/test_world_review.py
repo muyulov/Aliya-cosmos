@@ -47,7 +47,7 @@ def test_位置采集缺失不算世界不一致() -> None:
 def test_预测前结束的任务不归因(settings: Settings, clock: ClockService, bus: BusService) -> None:
     service = make_service(settings, clock, bus)
     now = clock.now()
-    service._inference = _with_prediction(generated_at=now)
+    service._inference = _with_prediction(generated_at=now - timedelta(minutes=30))
 
     payload = _input(
         now,
@@ -62,28 +62,44 @@ def test_预测前结束的任务不归因(settings: Settings, clock: ClockServi
 def test_预测前的消息不算回应(settings: Settings, clock: ClockService, bus: BusService) -> None:
     service = make_service(settings, clock, bus)
     now = clock.now()
-    service._inference = _with_prediction(generated_at=now)
+    service._inference = _with_prediction(generated_at=now - timedelta(minutes=30))
+    service._recent_sent.append(
+        WorldOutcomeReport(
+            inference_id="inf_prev",
+            action="check_in",
+            sent_at=now - timedelta(minutes=20),
+        )
+    )
 
     payload = _input(
         now,
         presence=PresenceSignal(online_state="online", messages_last_15m=3),
-        since_last_user=600,
+        # 最后一条用户消息在预测时刻，早于这次开口
+        since_last_user=1800,
     )
     _, breakdown = service._prediction_surprise(payload)
 
-    # reply_prob=0.8，预测后没有新消息 → 观测 0，误差 0.8
+    # reply_prob=0.8，开口后没有新消息 → 观测 0，误差 0.8
     assert breakdown["reply"] == pytest.approx(0.8)
 
 
 def test_预测后的消息算回应(settings: Settings, clock: ClockService, bus: BusService) -> None:
     service = make_service(settings, clock, bus)
     now = clock.now()
-    service._inference = _with_prediction(generated_at=now)
+    service._inference = _with_prediction(generated_at=now - timedelta(minutes=30))
+    service._recent_sent.append(
+        WorldOutcomeReport(
+            inference_id="inf_prev",
+            action="check_in",
+            sent_at=now - timedelta(minutes=20),
+        )
+    )
 
     payload = _input(
-        now + timedelta(seconds=60),
+        now,
         presence=PresenceSignal(online_state="online", messages_last_15m=1),
-        since_last_user=30,
+        # 最后一条用户消息在开口之后 10 分钟
+        since_last_user=600,
     )
     _, breakdown = service._prediction_surprise(payload)
 
@@ -197,6 +213,22 @@ async def test_重启后恢复待判定行动(
     assert [item.inference_id for item in service._pending_outcomes] == ["inf_a"]
 
 
+async def test_预测核对状态损坏不阻断启动(
+    settings: Settings, clock: ClockService, bus: BusService
+) -> None:
+    settings.agent.cosmos.world.enabled = True
+    path = Path(settings.agent.cosmos.contract.state_dir) / "world_predictions.json"
+    _ = path.write_text("not json", encoding="utf-8")
+    service = make_service(settings, clock, bus)
+
+    await service.start()
+    try:
+        assert list(service._pending_predictions) == []
+        assert list(service._recent_sent) == []
+    finally:
+        await service.stop()
+
+
 async def test_重启后从轮转文件恢复待判定行动(
     settings: Settings, clock: ClockService, bus: BusService, tmp_path: Path
 ) -> None:
@@ -231,7 +263,14 @@ def test_校准报告不把阈值降到下限以下(
 ) -> None:
     path = tmp_path / "calibration.json"
     _ = path.write_text(
-        json.dumps({"temperature": 1.5, "min_salience": 0.01}),
+        json.dumps(
+            {
+                "temperature": 1.5,
+                "min_salience": 0.01,
+                "labeled": 20,
+                "label_source": "verified_prediction",
+            }
+        ),
         encoding="utf-8",
     )
     settings.agent.cosmos.world.calibration.report_path = str(path)
@@ -239,6 +278,78 @@ def test_校准报告不把阈值降到下限以下(
 
     service._apply_calibration_report()
 
+    assert settings.agent.cosmos.world.triggers.min_salience == 0.35
+
+
+def test_校准报告样本不足不回填(
+    settings: Settings, clock: ClockService, bus: BusService, tmp_path: Path
+) -> None:
+    path = tmp_path / "calibration.json"
+    _ = path.write_text(
+        json.dumps(
+            {
+                "temperature": 1.8,
+                "min_salience": 0.5,
+                "labeled": 5,
+                "label_source": "verified_prediction",
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings.agent.cosmos.world.calibration.report_path = str(path)
+    service = make_service(settings, clock, bus)
+
+    service._apply_calibration_report()
+
+    assert settings.agent.cosmos.world.calibration.temperature == 1.5
+    assert settings.agent.cosmos.world.triggers.min_salience == 0.35
+
+
+def test_非可信来源的校准报告不回填(
+    settings: Settings, clock: ClockService, bus: BusService, tmp_path: Path
+) -> None:
+    path = tmp_path / "calibration.json"
+    _ = path.write_text(
+        json.dumps(
+            {
+                "temperature": 1.8,
+                "min_salience": 0.5,
+                "labeled": 20,
+                "label_source": "self_error",
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings.agent.cosmos.world.calibration.report_path = str(path)
+    service = make_service(settings, clock, bus)
+
+    service._apply_calibration_report()
+
+    assert settings.agent.cosmos.world.calibration.temperature == 1.5
+    assert settings.agent.cosmos.world.triggers.min_salience == 0.35
+
+
+def test_旧轨迹相邻回退来源不回填(
+    settings: Settings, clock: ClockService, bus: BusService, tmp_path: Path
+) -> None:
+    path = tmp_path / "calibration.json"
+    _ = path.write_text(
+        json.dumps(
+            {
+                "temperature": 1.8,
+                "min_salience": 0.5,
+                "labeled": 20,
+                "label_source": "adjacent_fallback",
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings.agent.cosmos.world.calibration.report_path = str(path)
+    service = make_service(settings, clock, bus)
+
+    service._apply_calibration_report()
+
+    assert settings.agent.cosmos.world.calibration.temperature == 1.5
     assert settings.agent.cosmos.world.triggers.min_salience == 0.35
 
 

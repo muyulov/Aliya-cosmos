@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -117,10 +117,13 @@ async def test_推理结果带预测可靠度(
     try:
         first = await service.refresh(force=True)
         assert first is not None
-        second = await service.refresh(force=True)
-        assert second is not None
-        # 第二轮才拿得到上一轮预测的分项误差；link 是唯一有观测的维度
-        assert "link" in second.prediction_reliability
+        # 到达预测时域后才核对；link 是唯一有观测的维度
+        future = clock.now() + timedelta(minutes=31)
+        payload = service._assemble().model_copy(update={"generated_at": future})
+        score, breakdown = service._prediction_surprise(payload)
+        assert score is not None
+        assert "link" in breakdown
+        assert "link" in service._predictor.snapshot()
     finally:
         await service.stop()
 
@@ -131,7 +134,7 @@ async def test_不可信维度退出_surprise(
     settings.agent.cosmos.world.enabled = True
     service = make_service(settings, clock, bus)
     now = clock.now()
-    service._inference = _with_prediction(generated_at=now)
+    service._inference = _with_prediction(generated_at=now - timedelta(minutes=31))
     for _ in range(10):
         service._predictor.update({"online": 1.0})
 

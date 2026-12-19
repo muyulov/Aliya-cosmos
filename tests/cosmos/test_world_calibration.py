@@ -32,6 +32,8 @@ def _write_synthetic(path: Path) -> None:
                 "salience": 0.8,
                 "confidence": 0.9,
                 "prediction_error": 0.6,
+                "prediction_breakdown": {"online": 0.6},
+                "verified_predictions": [f"inf_low_{index - 1}"] if index > 0 else [],
                 "trigger_features": event_features("presence", {"state": "offline"}),
             }
         )
@@ -43,6 +45,8 @@ def _write_synthetic(path: Path) -> None:
                 "salience": 0.2,
                 "confidence": 0.2,
                 "prediction_error": 0.1,
+                "prediction_breakdown": {"online": 0.1},
+                "verified_predictions": [f"inf_high_{index}"],
                 "trigger_features": event_features("tick"),
             }
         )
@@ -123,12 +127,109 @@ def test_校准产出分类器并偏向离线事件(tmp_path: Path) -> None:
     path = tmp_path / "trace.jsonl"
     _write_synthetic(path)
     report = calibrate(path, min_samples=10)
-    assert report.label_source == "next_inference"
+    assert report.label_source == "verified_prediction"
     assert report.labeled >= 10
     offline = event_features("presence", {"state": "offline"})
     tick = event_features("tick")
     assert report.classifier.probability(offline) > report.classifier.probability(tick)
     assert "presence" in report.per_trigger
+
+
+def test_没有分项的旧轨迹不参与校准(tmp_path: Path) -> None:
+    path = tmp_path / "trace.jsonl"
+    now = datetime.now(UTC)
+    rows = [
+        {
+            "at": (now - timedelta(minutes=20)).isoformat(),
+            "inference_id": f"inf_{index}",
+            "confidence": 0.8,
+            "prediction_error": 0.1,
+        }
+        for index in range(6)
+    ]
+    _ = path.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    report = calibrate(path, min_samples=1, now=now)
+
+    assert report.labeled == 0
+    assert report.label_source == "none"
+
+
+def test_旧轨迹相邻配对标为不可信来源(tmp_path: Path) -> None:
+    path = tmp_path / "trace.jsonl"
+    now = datetime.now(UTC)
+    rows = [
+        {
+            "at": (now - timedelta(minutes=20)).isoformat(),
+            "inference_id": "inf_a",
+            "confidence": 0.8,
+            "trigger": "presence",
+            "salience": 0.8,
+        },
+        {
+            "at": now.isoformat(),
+            "inference_id": "inf_b",
+            "confidence": 0.4,
+            "trigger": "tick",
+            "salience": 0.2,
+            "prediction_error": 0.1,
+            "prediction_breakdown": {"online": 0.1},
+        },
+    ]
+    _ = path.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    report = calibrate(path, min_samples=1, now=now)
+
+    assert report.labeled == 1
+    assert report.label_source == "adjacent_fallback"
+
+
+def test_按_verified_predictions_配对来源(tmp_path: Path) -> None:
+    path = tmp_path / "trace.jsonl"
+    now = datetime.now(UTC)
+    rows = [
+        {
+            "at": (now - timedelta(minutes=40)).isoformat(),
+            "inference_id": "inf_a",
+            "confidence": 0.9,
+            "trigger": "presence",
+            "salience": 0.8,
+        },
+        {
+            "at": (now - timedelta(minutes=30)).isoformat(),
+            "inference_id": "inf_b",
+            "confidence": 0.2,
+            "trigger": "tick",
+            "salience": 0.2,
+        },
+        {
+            "at": now.isoformat(),
+            "inference_id": "inf_verify",
+            "confidence": 0.5,
+            "trigger": "tick",
+            "salience": 0.2,
+            "prediction_error": 0.1,
+            "prediction_breakdown": {"online": 0.1},
+            "verified_predictions": ["inf_a"],
+        },
+    ]
+    _ = path.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    report = calibrate(path, min_samples=1, now=now)
+
+    assert report.label_source == "verified_prediction"
+    # 标签归到被核对的 inf_a，而不是紧邻的 inf_b
+    assert report.per_trigger["presence"]["samples"] == 1.0
+    assert "tick" not in report.per_trigger
 
 
 def test_分类器权重可写盘并重读(tmp_path: Path) -> None:

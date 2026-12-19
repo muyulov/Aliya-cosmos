@@ -97,6 +97,9 @@ class WorldInput(BaseModel):
     belief: BeliefState | None            # 上一轮维护的信念
     last_inference: WorldInferenceDigest | None  # 上一轮结论摘要
     anchors: list[str] = []               # 任务名/工具名/话题等实体短语
+    self_state: SelfState | None = None   # 生活层上报的自我状态
+    ship: ShipSignal | None = None        # 通信条件与一步可达去向
+    trend: list[WorldTrendPoint] = []     # 最近几次观测的压缩轨迹
 ```
 
 ### 3.1 TimeSignal
@@ -200,7 +203,7 @@ class HistoryPattern(BaseModel):
     sample_days: int                     # 统计覆盖天数，< 3 时结论不可用
 ```
 
-`sample_days < 3` 时，推理侧应把 `active_hours` 视为不可用。**两天数据总结不出作息规律。**
+`sample_days < 3` 时，推理侧应把 `active_hours` 视为不可用。**两天数据总结不出作息规律。** 默认 LLM 端口下发时若 `sample_days < history.min_sample_days`，会移除 `active_hours` 并标记 `sample_sufficient=false`；样本充足时标记 `true` 并保留活跃时段。
 
 ### 3.6 AliyaContext
 
@@ -307,10 +310,26 @@ class WorldPrediction(BaseModel):
     reply_prob: float | None                  # 若开口，用户会回应的概率
     task_done_prob: float | None              # 运行中任务顺利结束的概率
     link_stable_prob: float | None            # 通讯链路保持可用的概率
-    note: str = ""                            # 一句话：接下来会发生什么
+    note: str = ""                            # 一句话：接下来会发生什么（默认 LLM 端口 ≤ 60 字）
 ```
 
-世界模型只有「先说会发生什么、再看有没有发生」才能被证伪。四项概率都必须对应下一轮输入里能直接观测的字段，留 `null` 表示这项没判断，不允许用 `0.5` 伪装成有判断。桥接层下一轮用它们计算 `prediction_error`；超过 `horizon_minutes × 2`（最少 10 分钟）的旧预测不再归因。
+世界模型只有「先说会发生什么、再看有没有发生」才能被证伪。预测只在达到 `horizon_minutes` 后的第一次推演核对：`online_prob` 对照 `presence.online_state == "online"`，`link_stable_prob` 对照 `link.state == "up"`，`task_done_prob` 只看窗口内结束的任务是否为 `ok`；`reply_prob` 只有在窗口内确实有对外行动（`check_in / offer_help / notify / act`）发出记录时才计分，且用户消息必须严格晚于该行动。待核对预测单独排队，高频推演不会把未到时的预测冲掉；超过 `horizon_minutes × 2`（最少 10 分钟）的旧预测不再归因。留 `null` 表示这项没判断，不允许用 `0.5` 伪装成有判断。
+
+### 3.13 WorldTrendPoint
+
+```python
+class WorldTrendPoint(BaseModel):
+    at: datetime
+    online_state: Literal["online", "away", "busy", "offline", "unknown"] | None
+    link_state: WorldLinkState | None
+    silence_minutes: int | None
+    messages_last_15m: int | None
+    running_tasks: int = 0
+    queued_tasks: int = 0
+    last_outcome: Literal["ok", "partial", "failed", "cancelled"] | None
+```
+
+桥接层保留最近 8 次观测的压缩轨迹，状态未变时只更新时间戳，不重复占位；`trend` 作为可用信号下发，模型可用它判断变化趋势而不是只看单帧。趋势字段不参与输入指纹缓存，避免每次时间戳变化都让缓存失效。
 
 ---
 
@@ -331,7 +350,8 @@ class WorldInference(BaseModel):
     confidence_breakdown: dict[str, float] = {}     # cosmos 侧校准分解
     belief: BeliefState | None = None               # 更新后的信念
     belief_delta: dict[str, float] = {}             # 各维度变化量
-    prediction_error: float | None = None           # 上轮预测与本轮观测的误差
+    prediction_error: float | None = None           # 达到时域后的多维预测 surprise；无预测时为 None
+    belief_error: float | None = None               # 信念在线概率误差；只作诊断，不参与校准
     urgency: float = 0.0                            # 紧迫度
     interruptibility: float | None = None           # 当前可打扰程度
     expected_value: float | None = None             # 置信度×紧迫度×可打扰度
@@ -377,13 +397,13 @@ class SelfView(BaseModel):
     reason: str = ""
 ```
 
-`ActionKind` 取值为 `wait / observe / check_in / offer_help / notify / act`。端口负责写 `inference_id / snapshot / hypotheses / action_windows / signals_used / confidence / self_view / prediction`（`action_windows` 内可带 `target`）；`revision / confidence_breakdown / belief / prediction_error / prediction_breakdown / urgency / action_choice` 由 cosmos 侧补齐，端口不写也不会被拒绝。
+`ActionKind` 取值为 `wait / observe / check_in / offer_help / notify / act`。端口负责写 `inference_id / snapshot / hypotheses / action_windows / signals_used / confidence / self_view / prediction`（`action_windows` 内可带 `target`）；`revision / confidence_breakdown / belief / prediction_error / belief_error / prediction_breakdown / urgency / action_choice` 由 cosmos 侧补齐，端口不写也不会被拒绝。
 
 ### 4.1 格式约束
 
 | 约束 | 规则 |
 | --- | --- |
-| `snapshot` | 1–3 句，≤ 200 字；写事实与推断，不写指令 |
+| `snapshot` | 1–3 句，契约上限 200 字；默认 LLM 端口按 120 字约束并裁剪；写事实与推断，不写指令 |
 | `hypotheses` | 1–3 条；一条都没有时补「无明显信号」；超过 3 条截断并 WARNING |
 | `confidence` | 与 `basis` 同时给；无依据的假设不允许出现 |
 | `basis_signals` | 出现时必须落在 `signals_used` 内；不接地的假设会被丢弃 |
@@ -391,11 +411,12 @@ class SelfView(BaseModel):
 | `self_view.situation` | 用她能理解的第二人称口吻，≤ 40 字；空串视为没给 |
 | `self_view.suggested_next` | 只能是 `stay / move / interact`；其它值丢弃为 `None` |
 | `target` | 必须是 `ship.reachable` 中出现的舱室 id；不在名单内的一律丢弃 |
+| 正文长度 | 默认 LLM 端口约束：`statement` ≤ 40 字、`basis` ≤ 50 字、`window / suggestion / rationale` 各 ≤ 40 字、`self_view.situation / reason` 各 ≤ 40 字、`prediction.note` ≤ 60 字；超长按句界裁剪 |
 | 不写用户消息原文 | 只允许聚合指标 |
 | 不写 agent 内部标识 | 用展示名 |
 | 不给数字化的「用户情绪诊断」 | 情绪只作为 `basis` 里的一个因素 |
 | 不越信息差 | 不解释时间同步、不提装置、不提 Doll 与寿命；建议里也不能出现「告诉她真相」这类方向 |
-| 不用工程词 | 写「工作台在忙」不写「agent 并发已满」；写「你」不写「用户/玩家」 |
+| 不用工程词 | 写「工作台在忙」不写「agent 并发已满」；写「你」不写「用户/玩家」；正文里泄漏的内部字段名由端口替换为自然中文，清洗不干净的条目直接丢弃，不转发给 Aliya |
 | 不替她决定说什么 | 只给时机与方向，措辞是她的 |
 
 ### 4.2 反例
@@ -416,7 +437,7 @@ class SelfView(BaseModel):
 
 | 触发 | 条件 | 说明 |
 | --- | --- | --- |
-| 定时对账 | 每 `triggers.reconcile_seconds`（默认 600s） | 兜底路径直接强制一次刷新；`tick` 的 0.2 只用于轨迹标注，不再被显著性门控拦掉 |
+| 定时对账 | 每 `triggers.reconcile_seconds`（默认 600s） | 兜底路径强制刷新但复用指纹缓存；输入未变且旧结论仍在 TTL 内时不调模型；`tick` 的 0.2 只用于轨迹标注，不再被显著性门控拦掉 |
 | 在线状态变化 | `online.state` 值变化 | 最重要的一类：离线↔在线直接改变「能不能说话」 |
 | 任务批次结束 | `dispatch` 完成（ok / partial / failed） | 用户可能正在等结果；`triggers.dispatch_finished=false` 可关闭 |
 | 链路状态变化 | 重点是 `link.state` 从 `down` 恢复为 `up` | 中断期积压的话要不要现在说，是重要判断 |
@@ -445,7 +466,7 @@ class SelfView(BaseModel):
 
 | 项 | 默认 | 行为 |
 | --- | --- | --- |
-| `infer_timeout_seconds` | 30 | 覆盖首次调用 + 一次修复重试；超时取消本次，有旧结果时保留并标 `stale=true`，冷启动时返回 `None` |
+| `infer_timeout_seconds` | 30 | 单次推演总预算：首次调用最多占一半（默认 15s），修复共享剩余预算且不放大 `max_tokens`；超时取消本次，有旧结果时保留并标 `stale=true`，冷启动时返回 `None` |
 | 连续失败 | 3 次 | 暂停自动触发 5 分钟（指数退避），期间只响应 `refresh_world()` |
 | 首次推演失败 | —— | 不发事件；Aliya 侧 `get_world_view()` 返回 `None` |
 
@@ -484,7 +505,7 @@ cosmos 允许做的处理：
 | Schema 校验 | 字段缺失、类型错误、`hypotheses` 为空 → 丢弃并 WARNING |
 | 证据接地 | `basis_signals` 不在 `signals_used` 内 → 丢弃该假设 |
 | 置信度校准 | 拆成 `confidence_breakdown`，温度缩放后再与证据权重融合 |
-| 信念更新 | 写入 `belief / belief_delta / prediction_error`，供下一轮使用 |
+| 信念更新 | 写入 `belief / belief_delta / belief_error`；预测核对写入 `prediction_error`，两者分开，供下一轮使用 |
 | 行动选择 | 按 `urgency / interruptibility / belief` 计算 `action_choice`，只作排序建议 |
 | 截断 | 单条文本超长按字符截断并标注（不改语义） |
 | 标记过期 | `stale` / `age_seconds` / `revision` 由 cosmos 填 |
@@ -557,7 +578,7 @@ Aliya 判断「要不要主动说话」时三者都要看：状态说「合适�
 | 端点不可达 / 模型名错误 | 启动期不做网络探测，首次推演失败后才暴露并降级 |
 | `infer()` 抛错 | 丢弃本次，WARNING，不影响其它事件；有旧结果则继续用旧结果 |
 | `infer()` 超时 | 取消；有旧结果保留并标 `stale`，冷启动时返回 `None` |
-| 返回非法结构 | 先补一次更严格的 JSON 指令并放宽输出上限；仍失败则丢弃，WARNING，记录字段路径（不记内容） |
+| 返回非法结构 | 先补一次更严格的 JSON 指令并共享剩余超时预算（不放大 `max_tokens`）；仍失败则丢弃，WARNING，记录字段路径（不记内容） |
 | 输入信号缺失 | 用 `None` 与 `unavailable_fields` 表达，**不填默认值伪装完整** |
 | `HistoryPattern.sample_days < 3` | 照常传，由推理侧自行判断可用性 |
 | 事件订阅方离线 | 缓存最新一份，重连后补发 |
@@ -621,8 +642,9 @@ agent:
       max_hypotheses: 3
       llm:
         model: null        # null = 沿用 llm.chat.model
+        light_below_salience: 0.5 # 低显著/定时/好奇心走轻量短提示，模型不变
         temperature: 0.4
-        max_tokens: 1200
+        max_tokens: 2400
       history:
         window_days: 14
         min_sample_days: 3
@@ -648,13 +670,15 @@ agent:
       llm:
         # 填 llm.chat.base_url 这个端点实际提供的模型名，例如更小的 flash / mini 档
         model: <同一端点上的便宜模型名>
+        light_below_salience: 0.5 # 低于该显著性的事件走轻量短提示路径
         temperature: 0.3 # 推演是归纳任务，0.2–0.5 足够
-        max_tokens: 1200 # 不建议低于 800，过小会截断 JSON
+        max_tokens: 2400 # 过小会截断 JSON；先约束输出长度再考虑下调
 ```
 
 | 项 | 说明 |
 | --- | --- |
 | `model` | 必须是 `llm.chat.base_url` 提供的模型名；`null` 表示沿用 `llm.chat.model` |
+| `light_below_salience` | 普通事件显著性低于该值时走轻量短提示路径；`tick` 与好奇心始终轻量，手动刷新始终完整；模型保持不变 |
 | `base_url` / `api_key` | 世界推理不单独配置，始终复用 `llm.chat` |
 | 验证 | 重启后看日志 `LLM 调用完成` 的「模型」字段；首次推演失败会 WARNING，并保留旧结果 |
 | 省钱 | 推演由触发与指纹缓存控制；调大 `triggers.reconcile_seconds`、合并窗口可进一步减少调用 |
@@ -679,17 +703,18 @@ agent:
 | 链路状态变化 | 0.4–0.75 | `up` 最高（恢复后判断积压），`down` 最低 |
 | 用户消息 | 0.7 | 默认关闭，避免对话中添乱 |
 | 情绪变化 | 0.6 + \|delta\| | 变化越大越显著，最高 1.0 |
-| 定时对账 | 0.2 | 只作轨迹标注；实际兜底由 `_tick_loop` 直接强制刷新，不经过门控 |
+| 定时对账 | 0.2 | 只作轨迹标注；实际兜底由 `_tick_loop` 直接强制刷新，不经过门控，但仍走指纹缓存 |
 | 好奇心 | 0.25 + 0.6 × 不确定性 | 低于 0.35 时不触发；不交给离线分类器打分，避免旧权重压掉自主探索 |
 
 高显著事件用 `high_salience_window_seconds`（默认 30s），低显著事件用 `low_salience_window_seconds`（默认 300s）；同一实体在半个窗口内重复出现只算一次。静默巡检按 60s 检查阈值，不依赖定时对账。
 
 ### 11.2 信念与推演排序
 
-- `WorldInput.belief` / `WorldInference.belief` 让推理基于上一轮信念更新，而不是每次从零推断；`prediction_error` 记录上一轮在线预测与本轮观测的误差。
+- `WorldInput.belief` / `WorldInference.belief` 让推理基于上一轮信念更新，而不是每次从零推断；`belief_error` 记录上一轮在线信念与本轮观测的误差，`prediction_error` 只记录达到时域后的多维预测误差。
 - `belief.observation_weight` 控制新旧信念混合比例（0=完全信旧信念，1=完全信本轮观测）；`belief.enabled=false` 时每轮从零推断。
+- `belief.uncertainty` 不再由假设置信度平均反推，而由证据缺口（0.4）、模型自报把握不足（0.3）与历史预测不可靠（0.3）合成，再叠加世界不一致的直接惩罚 `(1 − consistency) × 0.3`；`belief_delta` 包含这次惩罚。
 - `revision` 单调递增；Aliya 按它丢弃旧版本，并发推演不会回退到旧结论。
-- 输入指纹缓存（去掉时间戳、信念、上一轮摘要）避免相同状态下重复调用端口；命中缓存视为一次成功刷新，会清除上次失败的 `stale` 标记，但不清零失败计数与退避。
+- 输入指纹缓存（去掉时间戳、信念、上一轮摘要）避免相同状态下重复调用端口；事件、好奇心与定时对账都走指纹缓存，命中缓存视为一次成功刷新，会清除上次失败的 `stale` 标记，但不清零失败计数与退避。
 - 定时兜底与 `dispatch_finished` 分别由 `reconcile_seconds` 和 `triggers.dispatch_finished` 控制；历史窗口由 `world.history.window_days` 传给终端统计。
 
 ### 11.3 校准、证据与轨迹
@@ -697,7 +722,7 @@ agent:
 - `confidence_breakdown` 把置信度拆成 `model / time / presence / tasks / history / mood`，再用温度缩放抑制模型自报偏高。
 - 假设带 `basis_signals`：出现时必须落在 `signals_used` 内，否则丢弃；低于 `min_hypothesis_confidence` 的假设也不进入决策。
 - `urgency × interruptibility × confidence = expected_value`，给终端做打扰预算。
-- 每次推演写一行 `data/state/world_trace.jsonl`（输入指纹、触发原因、结论、信念、置信度分解、预测与一致性），用于离线回放与阈值调参；超过 `trace_max_bytes` 轮转为 `.1`。
+- 每次推演写一行 `data/state/world_trace.jsonl`（输入指纹、触发原因、结论、信念、置信度分解、预测与一致性、`belief_error`、`verified_predictions`、`route`），用于离线回放与阈值调参；超过 `trace_max_bytes` 轮转为 `.1`。
 - `state_consistency` 由 `world/ledger.py` 产出：任务凭空消失、位置无证据跳变都会拉低一致度，进而折价置信度并抬高不确定性；采集关闭不算不一致。
 
 ```yaml
@@ -719,13 +744,14 @@ agent:
         evidence_weight: 0.55
         min_hypothesis_confidence: 0.2
         report_path: data/state/world_calibration.json
+        report_min_samples: 20
       trace_enabled: true
       trace_max_bytes: 5000000
 ```
 
 ### 11.4 离线校准与轻量分类器
 
-轨迹里的 `prediction_error` 可以当**代理标签**：下一轮误差低，说明上一轮结论对后续观测解释得好。校准器按时间相邻的两条轨迹配对，产出：
+轨迹里的 `prediction_error` 可以当**代理标签**：误差低，说明被核对的那轮结论对后续观测解释得好。新轨迹通过 `verified_predictions` 指回被核对的来源；旧轨迹没有该字段时按时间相邻的两条配对，但报告会标成 `adjacent_fallback`，不会被启动期当作可信标签回填；没有行为维度分项或样本不足的轨迹不参与校准。产出：
 
 - `temperature`：让置信度与实际命中率对齐的温度；
 - `min_salience`：在显著性网格上最大化 F1 的阈值；全正/全负样本时 F1 无法区分
@@ -765,17 +791,19 @@ total(a)     = immediate(a) + γ × max_b immediate(b | T(s, a))
 
 `agent/cosmos/world/reasoning.py` 提供一个 `LLMWorldReasoningPort`：
 
-- 把 `WorldInput` 序列化后连同系统提示词交给 `LLMService.chat_structured`，输出映射到 `WorldInferenceDraft`，再装配成 `WorldInference`；
-- 输出模板写在 user 消息里：部分兼容端点会忽略 system 的格式要求，只把 user 的 JSON 当成待分析数据；`chat_structured` 解析前会去掉代码围栏与前后解释；
-- 提示词只列当前输入里真实存在的信号（`time / link / presence / tasks / agents / history / aliya / belief / anchors`）；模型返回的 `signals_used` 与 `basis_signals` 会被再次过滤，未接地的假设直接丢弃；
-- 复用全局 `llm.chat` 端点，`world.llm.model` / `temperature` / `max_tokens` 只覆盖本次调用，不单独配密钥；
-- 模型错误与超时直接抛给桥接层；结构化输出非法时只补一次更严格的 JSON 指令并放宽输出上限，仍失败再抛给桥接层：有旧结果保留并标 `stale`，冷启动保持 `None`；
+- 把 `WorldInput` 压成只含可用信号与有效字段的 JSON（去掉 `null`、空串、空列表与空对象；`0`/`false` 保留），再连同系统提示词交给 `LLMService.chat_structured`，输出映射到 `WorldInferenceDraft`，再装配成 `WorldInference`；
+- 固定规则、长度约束与工程词正反例放在 system；user 只放字段清单、占位模板与信号，避免两端重复。输出模板仍放在 user 里：部分兼容端点会忽略 system 的格式要求，只把 user 的 JSON 当成待分析数据；`chat_structured` 解析前会去掉代码围栏与前后解释；
+- 提示词只列当前输入里真实存在的信号（`time / link / presence / tasks / agents / history / aliya / belief / anchors / self_state / ship / trend`）；`history` 样本不足时移除 `active_hours` 并标记 `sample_sufficient=false`；模型返回的 `signals_used` 与 `basis_signals` 会被再次过滤，未接地的假设直接丢弃；
+- 输出模板使用占位符而不是示例数值，并给出各字段的长度上限；归一化时把泄漏的内部字段名换成自然中文，超长文本按句界裁剪，清洗不干净的假设或行动窗口直接丢弃；
+- 复用全局 `llm.chat` 端点，`world.llm.model` / `temperature` / `max_tokens` 只覆盖本次调用，不单独配密钥；低显著路径（`tick`、好奇心或显著性低于 `light_below_salience` 的普通事件）只换短提示词，模型保持不变，高显著事件与手动刷新走完整提示词；
+- 模型错误与超时直接抛给桥接层；结构化输出非法时只补一次更严格的 JSON 指令，修复共享 `infer_timeout_seconds` 的剩余预算且不放大 `max_tokens`，仍失败再抛给桥接层：有旧结果保留并标 `stale`，冷启动保持 `None`；
 - 部署方仍可通过 `WorldBridgeService.set_port()` 注入自己的实现。
 
 校准报告现在可以在启动期自动回填：设置
 `world.calibration.report_path` 后，`WorldBridgeService.start()` 会读取报告中的
-`temperature` 与 `min_salience`，校验范围后写入配置；文件不存在或字段非法时
-保持原值，不阻断启动。
+`temperature` 与 `min_salience`，校验范围后写入配置。报告必须满足
+`labeled >= report_min_samples`（默认 20）且 `label_source == "verified_prediction"`
+才会回填；`adjacent_fallback` 等其它来源一律拒绝。文件不存在、字段非法、样本不足或标签来源不可信时保持原值，不阻断启动。
 
 `refresh(force=True)` 只绕过节流与退避；是否复用指纹缓存由
 `reuse=True` 控制。事件触发和 `refresh_world()` 会带 `reuse=True`，显式
@@ -789,7 +817,7 @@ total(a)     = immediate(a) + γ × max_b immediate(b | T(s, a))
 | 环节 | 实现 | 作用 |
 | --- | --- | --- |
 | 预测 | 端口输出 `prediction`（在线/回话/任务/链路四项概率） | 结论从「描述现在」升级为「承诺接下来」，可被证伪 |
-| 对账 | `_prediction_surprise()` 下一轮比对观测，按权重算 `prediction_error` 与 `prediction_breakdown` | 模型能「感到意外」；误差可归因到具体维度，而不再只看在线概率 |
+| 对账 | `_prediction_surprise()` 在预测时域到达后的第一次推演比对观测，按权重算 `prediction_error` 与 `prediction_breakdown` | 模型能「感到意外」；误差可归因到具体维度，而不再只看在线概率 |
 | 门控 | `_gate_choice()` 在置信度低于 `min_action_confidence` 时把 `check_in / offer_help / notify / act` 降级为 `observe` | 屏蔽低置信前瞻，避免把猜测变成打扰 |
 | 好奇 | `_curiosity_loop()` 在不确定性高、久无事件时主动补一次推演 | 认识性行动：为降低不确定性主动采样世界，而不是等事件叫醒 |
 
@@ -800,6 +828,9 @@ total(a)     = immediate(a) + γ × max_b immediate(b | T(s, a))
 - `world_trace.jsonl` 每次追加 `prediction`、`prediction_breakdown`、
   `action_gated`、`previous_action`，把「上一轮选了什么 → 这一轮误差多少」
   串起来，供后续学习行动效用；当前只落盘，不据此改权重。
+- 到期预测按到期时间排序核对；存在到期预测时跳过指纹缓存，确保按时产生误差标签。
+- 待核对预测与最近发送记录落盘到 `state_dir/world_predictions.json`（原子写）；
+  启动时恢复未过期条目，坏文件或过期条目直接跳过，不阻断启动。
 
 Aliya 侧只采纳「新鲜且未被门控」的建议：`stale=True`、超过 `ttl_seconds` 或
 `action_choice.gated=True` 时，`_world_action()` 返回 `None`，不驱动生活层移动。

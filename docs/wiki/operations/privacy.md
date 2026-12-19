@@ -68,8 +68,13 @@ Aliya 自己要求关掉心率监测（HRM），理由是「哪怕执行任务�
 | `dead_letters.jsonl` | `TerminalService` | 出站投递重试耗尽的消息，按行 JSON 追加 | 可删；删前先确认是否需要补发 |
 | `world_trace.jsonl` | `WorldBridgeService` | 每次世界推演一行：触发、显著性、置信度、信念、行动选择 | 可删，校准样本丢失 |
 | `world_trace.jsonl.1` | `WorldBridgeService` | 轨迹超过 `trace_max_bytes` 后的轮转文件 | 可删 |
+| `world_predictor.json` | `WorldBridgeService` | 各预测维度的 EWMA 误差、样本数与可靠度 | 可删，可靠度重新积累 |
+| `world_predictions.json` | `WorldBridgeService` | 待核对预测队列与最近发送记录，跨重启继续核对 | 可删，仅丢失重启前未核对的预测 |
+| `world_outcome.jsonl` / `.1` | `WorldBridgeService` | 世界行动回执（sent / judged）与回应延迟 | 可删，行动归因样本丢失 |
 | `world_calibration.json` | 校准 CLI | 温度、阈值、触发统计报告 | 可删，可重新生成 |
 | `world_trigger_model.json` | 校准 CLI | 轻量触发分类器权重 | 可删；删除后回退规则打分 |
+| `world_rules.json` | 规则 CLI | 从轨迹提炼的离线证据规则 | 可删，不注入提示词 |
+| `world_action_weights.json` | 归因 CLI | 行动回应率归因得到的权重 | 可删；删除后回退手写先验 |
 
 这里只存聚合计数与推理结论，不存用户消息原文；`world_trace.jsonl` 中的 `snapshot` 是截断后的派生描述，不是原始对话。
 

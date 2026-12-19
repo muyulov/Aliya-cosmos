@@ -136,6 +136,7 @@ from agent.cosmos.contracts.world import (
     WorldLinkState,
     WorldOutcomeReport,
     WorldPrediction,
+    WorldTrendPoint,
 )
 
 __all__ = [
@@ -252,6 +253,7 @@ __all__ = [
     "WorldLinkState",
     "WorldOutcomeReport",
     "WorldPrediction",
+    "WorldTrendPoint",
     "load_ship",
     "parse_rpc_line",
 ]

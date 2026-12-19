@@ -267,9 +267,10 @@ agent:
     world:
       enabled: true # true 才建推理端口并注册触发；false 时不启动推演，已缓存结果仍可读取
       # 端点与密钥复用顶层 llm.chat；没配 api_key 时推演失败，主链路照常运行。
-      infer_timeout_seconds: 30 # 单次推演超时（秒，含一次修复重试）；超时保留旧结果并标 stale
+      infer_timeout_seconds: 30 # 单次推演总预算（秒）；首次最多占一半，修复共享剩余预算；超时保留旧结果并标 stale
       llm:
         model: null # null = 沿用 llm.chat.model；填同一端点上的便宜模型名即可单独降本
+        light_below_salience: 0.5 # 低于该显著性的事件走轻量短提示路径（0~1）；tick/好奇心始终轻量
         temperature: 0.4 # 采样温度（0~2）；低温度换稳定结论，null 表示跟随端点默认值
         max_tokens: 2400 # 结构化输出上限（>=1）；过小会导致 JSON 被截断（1200 会顶满截断）
       ttl_seconds: 600 # 结果缓存与 stale 判定共用这个时长（秒，>=0）
@@ -308,6 +309,7 @@ agent:
         # calibration.temperature（默认 1.5，骨架未列出）与 triggers.min_salience
         # （不写回 YAML）；报告缺失、结构非法或数值越界时保持配置原值。
         report_path: data/state/world_calibration.json
+        report_min_samples: 20 # 报告 labeled 达到该值且标签来源可信才回填（>=1）
         min_action_confidence: 0.45 # 整体置信度低于该值时，侵入性行动降级为观察（0~1）
         # 在线预测可靠度：按维度累积误差，长期不准的维度退出 surprise。
         predictor_path: null # null = state_dir/world_predictor.json

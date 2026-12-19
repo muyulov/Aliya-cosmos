@@ -418,9 +418,7 @@ async def test_超长摘要按句边界截断(
         ttl_seconds=600,
         snapshot="你在电脑前，状态平稳。" * 20,
         hypotheses=[
-            Hypothesis(
-                statement="你在线", confidence=0.6, basis="时间正常", basis_signals=["time"]
-            )
+            Hypothesis(statement="你在线", confidence=0.6, basis="时间正常", basis_signals=["time"])
         ],
         action_windows=[],
         signals_used=["time"],
@@ -454,9 +452,7 @@ async def test_首句过短时按预算硬切(
         ttl_seconds=600,
         snapshot=long_text,
         hypotheses=[
-            Hypothesis(
-                statement="你在线", confidence=0.6, basis="时间正常", basis_signals=["time"]
-            )
+            Hypothesis(statement="你在线", confidence=0.6, basis="时间正常", basis_signals=["time"])
         ],
         action_windows=[],
         signals_used=["time"],
@@ -469,9 +465,7 @@ async def test_首句过短时按预算硬切(
     assert result.snapshot == long_text[:SNAPSHOT_MAX_CHARS]
 
 
-async def test_冷启动直接产出结论(
-    settings: Settings, clock: ClockService, bus: BusService
-) -> None:
+async def test_冷启动直接产出结论(settings: Settings, clock: ClockService, bus: BusService) -> None:
     settings.agent.cosmos.world.enabled = True
     settings.agent.cosmos.world.triggers.low_salience_window_seconds = 0
     service = make_service(settings, clock, bus)
@@ -536,7 +530,9 @@ async def test_信念随推演累积(settings: Settings, clock: ClockService, bu
     second = await service.refresh(force=True)
     assert second is not None and second.belief is not None and first.belief is not None
     assert second.belief.evidence_count > first.belief.evidence_count
-    assert second.prediction_error is not None
+    # 没有可核对的预测时 prediction_error 保持 None；信念误差单独记录
+    assert second.prediction_error is None
+    assert second.belief_error is not None
     assert set(second.belief_delta) == {
         "online_prob",
         "engagement",
@@ -718,6 +714,36 @@ async def test_强制刷新也可以复用缓存(
     assert len(port.payloads) == 1
 
 
+async def test_按触发与显著性选择轻量路径(
+    settings: Settings, clock: ClockService, bus: BusService
+) -> None:
+    service = make_service(settings, clock, bus)
+    settings.agent.cosmos.world.llm.light_below_salience = 0.5
+
+    assert service._is_light_trigger("tick", 0.2) is True
+    assert service._is_light_trigger("curiosity", 0.9) is True
+    assert service._is_light_trigger("manual", 0.1) is False
+    assert service._is_light_trigger("presence", 0.9) is False
+    assert service._is_light_trigger("link", 0.3) is True
+
+
+async def test_刷新记录路由并写入轨迹(
+    settings: Settings, clock: ClockService, bus: BusService
+) -> None:
+    settings.agent.cosmos.world.enabled = True
+    service = make_service(settings, clock, bus)
+    service.set_port(FakePort(inference=make_inference()))
+
+    _ = await service.refresh(force=True, trigger="tick", salience=0.2)
+    assert service._last_route == "light"
+    _ = await service.refresh(force=True, trigger="presence", salience=0.9)
+    assert service._last_route == "full"
+
+    trace_path = Path(settings.agent.cosmos.contract.state_dir) / "world_trace.jsonl"
+    rows = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    assert [row["route"] for row in rows] == ["light", "full"]
+
+
 async def test_启动时应用校准报告(
     settings: Settings,
     clock: ClockService,
@@ -727,7 +753,14 @@ async def test_启动时应用校准报告(
     settings.agent.cosmos.world.enabled = True
     report = tmp_path / "world_calibration.json"
     _ = report.write_text(
-        json.dumps({"temperature": 1.8, "min_salience": 0.5}),
+        json.dumps(
+            {
+                "temperature": 1.8,
+                "min_salience": 0.5,
+                "labeled": 20,
+                "label_source": "verified_prediction",
+            }
+        ),
         encoding="utf-8",
     )
     settings.agent.cosmos.world.calibration.report_path = str(report)
@@ -774,6 +807,26 @@ async def test_定时兜底绕过显著性(settings: Settings, clock: ClockServi
         await service.stop()
 
 
+async def test_定时对账复用指纹缓存(
+    settings: Settings, clock: ClockService, bus: BusService
+) -> None:
+    settings.agent.cosmos.world.enabled = True
+    settings.agent.cosmos.world.triggers.reconcile_seconds = 1
+    service = make_service(settings, clock, bus)
+    port = FakePort(inference=make_inference())
+    service.set_port(port)
+    _ = await service.refresh(force=True)
+    assert len(port.payloads) == 1
+
+    await service.start()
+    try:
+        await asyncio.sleep(1.15)
+        # 输入指纹没变、缓存仍在 TTL 内：tick 命中缓存，不再调模型
+        assert len(port.payloads) == 1
+    finally:
+        await service.stop()
+
+
 async def test_任务结束开关可关闭(settings: Settings, clock: ClockService, bus: BusService) -> None:
     settings.agent.cosmos.world.enabled = True
     settings.agent.cosmos.world.triggers.dispatch_finished = False
@@ -804,6 +857,7 @@ async def test_链路与_aliya_时间进入推理输入(
     payload = port.payloads[-1]
     assert payload.link.since_minutes == 7
     assert payload.time.since_last_aliya_message_seconds == 120
+
 
 async def test_组装输入时带上自我状态与船图(
     settings: Settings, clock: ClockService, bus: BusService

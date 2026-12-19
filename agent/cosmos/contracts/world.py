@@ -146,14 +146,16 @@ class WorldPrediction(BaseModel):
     """对下一时段的可验证预测。
 
     世界模型只有「先说会发生什么、再看有没有发生」才能被证伪。这里的每个
-    概率都对应下一轮输入里能直接观测到的字段，桥接层据此计算 surprise：
+    概率都对应预测时域到达后能直接观测到的字段，桥接层据此计算 surprise：
 
-    - `online_prob` ↔ `presence.online_state`
-    - `reply_prob` ↔ 是否有严格晚于预测时刻的新用户消息（不看 15 分钟滚动计数）
-    - `task_done_prob` ↔ `tasks.recent_outcomes`
-    - `link_stable_prob` ↔ `link.state`
+    - `online_prob` ↔ `presence.online_state == "online"`（二值观测）
+    - `reply_prob` ↔ 窗口内确实有对外行动发出后，是否有严格晚于行动的新用户消息
+    - `task_done_prob` ↔ 窗口内结束的任务结果是否为 `ok`（二值观测）
+    - `link_stable_prob` ↔ `link.state == "up"`（二值观测）
 
-    概率留空表示「这项没有判断」，不参与误差计算；不要用 0.5 伪装成有判断。
+    预测只在达到 `horizon_minutes` 后的第一次推演核对；没有对应观测或没有
+    实际开口记录时该项跳过。概率留空表示「这项没有判断」，不参与误差计算；
+    不要用 0.5 伪装成有判断。
     """
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
@@ -247,6 +249,21 @@ class SelfView(BaseModel):
     reason: str = ""
 
 
+class WorldTrendPoint(BaseModel):
+    """一次观测的压缩快照：只保留状态变化与沉默/任务计数，供趋势推理。"""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
+
+    at: datetime
+    online_state: Literal["online", "away", "busy", "offline", "unknown"] | None = None
+    link_state: WorldLinkState | None = None
+    silence_minutes: int | None = None
+    messages_last_15m: int | None = None
+    running_tasks: int = 0
+    queued_tasks: int = 0
+    last_outcome: Literal["ok", "partial", "failed", "cancelled"] | None = None
+
+
 class WorldInput(BaseModel):
     """喂给世界推理的全部信号。"""
 
@@ -270,6 +287,8 @@ class WorldInput(BaseModel):
     #: 生活层上报的自我状态与空间处境
     self_state: SelfState | None = None
     ship: ShipSignal | None = None
+    #: 最近几次观测的压缩轨迹（含当前观测），供模型看趋势而不是单帧
+    trend: list[WorldTrendPoint] = Field(default_factory=list)
 
 
 class Hypothesis(BaseModel):
@@ -351,8 +370,11 @@ class WorldInference(BaseModel):
     belief: BeliefState | None = None
     #: 信念各维度的变化量
     belief_delta: dict[str, float] = Field(default_factory=dict)
-    #: 上一轮预测与本轮观测的误差（0–1）
+    #: 达到时域后的上一轮多维预测与本轮观测的加权 surprise（0–1）；
+    #: 没有可核对预测时为 None，不再混入信念误差
     prediction_error: float | None = Field(default=None, ge=0, le=1)
+    #: 上一轮信念的在线概率与本轮观测的误差（0–1）；只供诊断，不参与校准
+    belief_error: float | None = Field(default=None, ge=0, le=1)
     #: 紧迫度与可打扰程度：给终端做打扰预算
     urgency: float = Field(default=0.0, ge=0, le=1)
     interruptibility: float | None = Field(default=None, ge=0, le=1)
@@ -361,7 +383,7 @@ class WorldInference(BaseModel):
     action_choice: ActionChoice | None = None
     #: 对她处境的一句话判断；由 self_state / ship 信号推出
     self_view: SelfView | None = None
-    #: 对下一时段的可验证预测；下一轮据此计算 `prediction_error`
+    #: 对下一时段的可验证预测；达到时域后据此计算 `prediction_error`
     prediction: WorldPrediction | None = None
     #: 本轮 surprise 的分项误差（online / reply / task / link），供轨迹归因
     prediction_breakdown: dict[str, float] = Field(default_factory=dict)
