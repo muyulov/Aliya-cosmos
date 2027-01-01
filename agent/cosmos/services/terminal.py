@@ -400,12 +400,6 @@ class TerminalService(Service):
             {"session_id": normalized.session_id, "at": now.isoformat()},
         )
         await self._conversation.record_user(normalized)
-        mood_messages = self._conversation.recent_user_texts(
-            normalized.session_id,
-            limit=self._config.cosmos.presence.mood.window_messages,
-        )
-        if mood_messages:
-            _ = self._spawn(self._presence.update_mood(mood_messages))
         envelope = await self._assemble_envelope(normalized)
 
         if self._link == "down" or self._comms == "none":

@@ -1,6 +1,6 @@
 """用户状态契约（设计 04 章）。
 
-六类字段各自建模，`availability` 显式记录可用性：拿不到数据时必须显式 `unknown`
+五类字段各自建模，`availability` 显式记录可用性：拿不到数据时必须显式 `unknown`
 并给出 reason，禁止用默认值伪装完整。
 """
 
@@ -11,8 +11,8 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-#: 六类字段名；`availability` 与订阅过滤都用它
-type PresenceField = Literal["online", "activity", "typing", "mood", "task_context", "env"]
+#: 五类字段名；`availability` 与订阅过滤都用它
+type PresenceField = Literal["online", "activity", "typing", "task_context", "env"]
 
 #: 可解读表述的语气
 type PresenceTone = Literal["calm", "engaged", "waiting", "away", "unknown"]
@@ -53,19 +53,6 @@ class TypingInfo(BaseModel):
     typing_paused_seconds: int | None = None
 
 
-class MoodInfo(BaseModel):
-    """情绪信号（04 章 2.4）：必须有证据与置信度。"""
-
-    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
-
-    valence: float = Field(default=0.0, ge=-1, le=1)
-    energy: float = Field(default=0.0, ge=0, le=1)
-    confidence: float = Field(default=0.0, ge=0, le=1)
-    source: Literal["decision", "llm", "explicit", "none"] = "none"
-    evidence_count: int = Field(default=0, ge=0)
-    updated_at: datetime | None = None
-
-
 class TaskContextInfo(BaseModel):
     """任务上下文（04 章 2.5）：用户是否在等结果。"""
 
@@ -90,14 +77,13 @@ class EnvInfo(BaseModel):
 
 
 class PresenceFields(BaseModel):
-    """六类字段的完整快照。"""
+    """五类字段的完整快照。"""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
 
     online: OnlineInfo = OnlineInfo()
     activity: ActivityInfo = ActivityInfo()
     typing: TypingInfo = TypingInfo()
-    mood: MoodInfo = MoodInfo()
     task_context: TaskContextInfo = TaskContextInfo()
     env: EnvInfo = EnvInfo()
 

@@ -77,9 +77,8 @@ class MessageMeta(BaseModel):
 `TerminalService.ingest()` 收到用户消息后：
 
 1. 刷新链路心跳、采集状态、写入对话上下文；
-2. 异步用最近 `mood.window_messages` 条用户消息更新情绪（失败只告警）；
-3. 组装 `InboundEnvelope`；
-4. 直接发布给 Aliya。
+2. 组装 `InboundEnvelope`；
+3. 直接发布给 Aliya。
 
 所有用户消息都到达 Aliya；任务只能由 Aliya 或 Control API 显式发起。
 
@@ -211,7 +210,7 @@ class DispatchContext(BaseModel):
 | 堆栈 | `Traceback ...` | 删除 |
 | 模型与端点 | `deepseek-flash`、`base_url` | 删除 |
 | 重试与并发细节 | `重试 2 次`、`并发已满` | 删除 |
-| 用户状态 | `你已离线 2 小时`、`检测到你情绪低落` | 永不出现 |
+| 用户状态 | `你已离线 2 小时` | 永不出现 |
 | 世界推理内容 | 假设、置信度、行动窗口 | 永不出现 |
 | 工程侧称呼 | `用户`、`玩家`、`agent`、`模型`、`调度` | 换成「你」「还在弄」这类人话 |
 | 设定禁区 | 时间同步原理、同步装置、Doll 身份、寿命 | 永不出现（维持信息差） |

@@ -138,9 +138,6 @@ class PresenceSignal(BaseModel):
     is_typing: bool
     typing_paused_seconds: int | None
     messages_last_15m: int
-    mood_valence: float | None
-    mood_energy: float | None
-    mood_confidence: float | None
     awaiting_result: bool
     pending_count: int
     device: str | None
@@ -152,7 +149,6 @@ class PresenceSignal(BaseModel):
 | 要点 | 说明 |
 | --- | --- |
 | 扁平化 | 只给结论性信号，不给整份 `PresenceSnapshot`（避免推理侧复刻 cosmos 的状态模型） |
-| 情绪带置信度 | `mood_confidence < 0.5` 时，推理侧不应基于情绪下强结论 |
 | 显式不可用 | `unavailable_fields` 让推理侧知道「哪些维度是盲的」，而不是把缺失当成 0 |
 | 采集关闭时整体为 `None` | 不是空对象，避免把「没采」误读为「用户很安静」 |
 
@@ -414,7 +410,6 @@ class SelfView(BaseModel):
 | 正文长度 | 默认 LLM 端口约束：`statement` ≤ 40 字、`basis` ≤ 50 字、`window / suggestion / rationale` 各 ≤ 40 字、`self_view.situation / reason` 各 ≤ 40 字、`prediction.note` ≤ 60 字；超长按句界裁剪 |
 | 不写用户消息原文 | 只允许聚合指标 |
 | 不写 agent 内部标识 | 用展示名 |
-| 不给数字化的「用户情绪诊断」 | 情绪只作为 `basis` 里的一个因素 |
 | 不越信息差 | 不解释时间同步、不提装置、不提 Doll 与寿命；建议里也不能出现「告诉她真相」这类方向 |
 | 不用工程词 | 写「工作台在忙」不写「agent 并发已满」；写「你」不写「用户/玩家」；正文里泄漏的内部字段名由端口替换为自然中文，清洗不干净的条目直接丢弃，不转发给 Aliya |
 | 不替她决定说什么 | 只给时机与方向，措辞是她的 |
@@ -423,7 +418,6 @@ class SelfView(BaseModel):
 
 | 反例 | 问题 |
 | --- | --- |
-| `snapshot: "你情绪低落，需要安慰"` | 情绪诊断越界，且无置信度 |
 | `suggestion: "立即给用户发消息"` | 变成指令，侵蚀 Aliya 的决策权 |
 | `basis: "用户 19:01 说'今天好累'"` | 引用消息原文，违反「不经手消息」 |
 | `hypothesis: "用户 87% 概率在加班"` | 无依据的精确概率，伪科学 |
@@ -442,7 +436,6 @@ class SelfView(BaseModel):
 | 任务批次结束 | `dispatch` 完成（ok / partial / failed） | 用户可能正在等结果；`triggers.dispatch_finished=false` 可关闭 |
 | 链路状态变化 | 重点是 `link.state` 从 `down` 恢复为 `up` | 中断期积压的话要不要现在说，是重要判断 |
 | 静默跨越阈值 | `silence_minutes` 跨越 30 / 120 / 360 分钟 | 越久越需要重新评估 |
-| 情绪显著变化 | `mood.delta` 超过阈值 | 分数随变化幅度上升，仍受显著性门控 |
 | Aliya 主动请求 | `ControlService.refresh_world()` | 拉模式，Aliya 想立刻要一份新推演 |
 | 好奇心 | 信念不确定性 ≥ `curiosity.uncertainty_threshold`，且距上次满足 `interval_seconds` | 没有外部事件时的认识性行动；受每小时 `max_per_hour` 约束，输入未变时命中指纹缓存不调模型 |
 | 用户消息到达 | **默认不触发** | 用户正在对话，此时 Aliya 有实时上下文，推演反而添乱；可用 `triggers.user_message` 显式打开 |
@@ -485,7 +478,7 @@ class WorldInferenceEvent(BaseModel):
     age_seconds: float              # 距生成时间
     trigger: Literal[
         "tick", "presence", "dispatch", "silence", "manual",
-        "user_message", "mood", "link", "curiosity",
+        "user_message", "link", "curiosity",
     ]
 ```
 
@@ -702,7 +695,6 @@ agent:
 | 任务结束 | 0.5–0.9 | 失败高于部分成功，成功也需要轻量收尾 |
 | 链路状态变化 | 0.4–0.75 | `up` 最高（恢复后判断积压），`down` 最低 |
 | 用户消息 | 0.7 | 默认关闭，避免对话中添乱 |
-| 情绪变化 | 0.6 + \|delta\| | 变化越大越显著，最高 1.0 |
 | 定时对账 | 0.2 | 只作轨迹标注；实际兜底由 `_tick_loop` 直接强制刷新，不经过门控，但仍走指纹缓存 |
 | 好奇心 | 0.25 + 0.6 × 不确定性 | 低于 0.35 时不触发；不交给离线分类器打分，避免旧权重压掉自主探索 |
 
@@ -719,7 +711,7 @@ agent:
 
 ### 11.3 校准、证据与轨迹
 
-- `confidence_breakdown` 把置信度拆成 `model / time / presence / tasks / history / mood`，再用温度缩放抑制模型自报偏高。
+- `confidence_breakdown` 把置信度拆成 `model / time / presence / tasks / history`，再用温度缩放抑制模型自报偏高。
 - 假设带 `basis_signals`：出现时必须落在 `signals_used` 内，否则丢弃；低于 `min_hypothesis_confidence` 的假设也不进入决策。
 - `urgency × interruptibility × confidence = expected_value`，给终端做打扰预算。
 - 每次推演写一行 `data/state/world_trace.jsonl`（输入指纹、触发原因、结论、信念、置信度分解、预测与一致性、`belief_error`、`verified_predictions`、`route`），用于离线回放与阈值调参；超过 `trace_max_bytes` 轮转为 `.1`。
@@ -758,7 +750,7 @@ agent:
   阈值，返回默认 0.35；启动回填只接受 `>= 0.2` 的报告值，避免异常报告把阈值
   拉到 0 造成触发风暴；
 - `per_trigger`：各触发来源的样本量、正例率、平均显著性；
-- `classifier`：十几维逻辑回归权重（触发类型、在线状态、任务状态、静默分钟、情绪变化）。
+- `classifier`：十几维逻辑回归权重（触发类型、在线状态、任务状态、静默分钟）。
 
 ```bash
 python -m agent.cosmos.world.calibration \

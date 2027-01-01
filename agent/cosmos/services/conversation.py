@@ -305,14 +305,6 @@ class ConversationService(Service):
         )
         self._extract_facts(session, message)
 
-    def recent_user_texts(self, session_id: str, *, limit: int = 5) -> list[str]:
-        """取最近几条用户文本，供情绪打分使用；不返回 Aliya 的消息。"""
-        session = self._sessions.get(session_id)
-        if session is None or limit <= 0:
-            return []
-        texts = [turn.text for turn in reversed(session.turns) if turn.role == "user"]
-        return list(reversed(texts[:limit]))
-
     async def record_aliya(self, message: TerminalMessage) -> None:
         """写入一条 Aliya 消息；progress / result / system 不进对话轮次。"""
         if message.kind not in CONVERSATION_KINDS:

@@ -6,14 +6,10 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
-from loguru import logger
-
-from agent.cosmos.contracts import CosmosEvent, MoodInfo, PresenceInput
+from agent.cosmos.contracts import CosmosEvent, PresenceInput
 from agent.cosmos.services import PresenceService
 from agent.cosmos.transport import BusService
 from core.config import Settings
-from core.decision.service import DecisionService
-from core.llm.service import LLMService
 from core.service import ClockService
 
 
@@ -37,8 +33,6 @@ def make_presence(
 ) -> PresenceService:
     return PresenceService(
         cast("ClockService", cast("object", clock)),
-        DecisionService(settings.decision),
-        LLMService(settings.llm),
         bus,
         settings.agent,
     )
@@ -50,9 +44,6 @@ def test_默认可用性与逐项关闭(settings: Settings, bus: BusService) -> 
     availability = presence.snapshot().availability
     for field in ("online", "activity", "typing", "task_context", "env"):
         assert availability[field].available is True
-    # 没有文本证据时情绪不可用
-    assert availability["mood"].available is False
-    assert availability["mood"].reason == "no_evidence"
 
     for field in ("online", "activity", "typing", "env", "task_context"):
         configured = settings.agent.cosmos.presence.model_copy(deep=True)
@@ -120,78 +111,6 @@ async def test_可解读表述覆盖主要分支(settings: Settings, bus: BusSer
     # offline + 白天
     clock.value = clock.value.replace(hour=14)
     assert "现在是深夜" not in presence.snapshot().readable.summary
-
-
-async def test_情绪低置信度不给结论(settings: Settings, bus: BusService) -> None:
-    clock = FakeClock()
-    presence = make_presence(settings, clock, bus)
-    presence._mood = MoodInfo(  # pyright: ignore[reportPrivateUsage]
-        valence=0.8,
-        energy=0.9,
-        confidence=0.1,
-        source="llm",
-        evidence_count=3,
-        updated_at=clock.now(),
-    )
-    snapshot = presence.snapshot()
-    assert snapshot.availability["mood"].available is False
-    assert snapshot.fields.mood.source == "none"
-    assert "情绪" not in snapshot.readable.summary
-
-
-async def test_情绪打分端点未启用时回退_llm(settings: Settings, bus: BusService) -> None:
-    """配置写 decision 但端点没启用：回退 LLM，而不是每条消息撞 DecisionConfigError。"""
-
-    class FakeMoodLLM:
-        calls: int = 0
-
-        async def chat_structured(
-            self, _messages: object, schema: object, *, max_tokens: int | None = None
-        ) -> object:
-            _ = max_tokens
-            self.calls += 1
-            # 故意给越界数值，验证草稿模型会夹到合法区间
-            return cast("object", schema).model_validate(  # pyright: ignore[reportAttributeAccessIssue]
-                {"valence": 2.0, "energy": -1.0, "confidence": 0.9}
-            )
-
-    settings.agent.cosmos.presence.mood.provider = "decision"
-    clock = FakeClock()
-    llm = FakeMoodLLM()
-    decision = DecisionService(settings.decision)  # 没有 start，两个端点都没启用
-    presence = PresenceService(
-        cast("ClockService", cast("object", clock)),
-        decision,
-        cast("LLMService", cast("object", llm)),
-        bus,
-        settings.agent,
-    )
-
-    await presence.update_mood(["今天心情不错"])
-
-    assert llm.calls == 1
-    mood = presence.snapshot().fields.mood
-    assert mood.source == "llm"
-    assert mood.valence == 1.0
-    assert mood.energy == 0.0
-    assert mood.confidence == 0.9
-
-
-async def test_情绪数值不进日志(settings: Settings, bus: BusService) -> None:
-    messages: list[str] = []
-    sink_id = logger.add(lambda message: messages.append(str(message)), level="DEBUG")
-    clock = FakeClock()
-    presence = make_presence(settings, clock, bus)
-    try:
-        presence.set_explicit_mood(valence=0.83, energy=0.71)
-        _ = presence.snapshot()
-    finally:
-        logger.remove(sink_id)
-
-    joined = "\n".join(messages)
-    assert "valence" not in joined
-    assert "energy" not in joined
-    assert "0.83" not in joined
 
 
 async def test_采集关闭返回未知快照(settings: Settings, bus: BusService) -> None:
@@ -292,15 +211,11 @@ async def test_状态查询不抛错(settings: Settings, bus: BusService) -> Non
 
 def test_关闭字段不泄露原始值(settings: Settings, bus: BusService) -> None:
     clock = FakeClock()
-    settings.agent.cosmos.presence.fields.mood = False
     settings.agent.cosmos.presence.fields.typing = False
     presence = make_presence(settings, clock, bus)
-    presence.set_explicit_mood(0.8, 0.9)
     snapshot = presence.snapshot()
-    assert snapshot.fields.mood.source == "none"
-    assert snapshot.fields.mood.valence == 0.0
     assert snapshot.fields.typing.is_typing is False
-    assert snapshot.availability["mood"].reason == "disabled_by_config"
+    assert snapshot.availability["typing"].reason == "disabled_by_config"
 
 
 def test_时区隐私开关(settings: Settings, bus: BusService) -> None:

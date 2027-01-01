@@ -350,55 +350,6 @@ def test_时钟时区可走占位符(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert settings.clock.tz == "Asia/Tokyo"
 
 
-# ---- 判断层配置节点 ----
-
-
-def test_判断层配置节点缺省值() -> None:
-    settings = Settings()
-
-    assert settings.decision.jev.enabled is False
-    assert settings.decision.jev.base_url == "https://api.typesafe.ai/v1"
-    assert settings.decision.jev.model == "jev-latest"
-    assert settings.decision.laya.model == ""
-    assert settings.decision.laya.base_url == "http://127.0.0.1:8000/v1"
-    assert settings.decision.jev.retries == 2
-
-
-def test_判断层配置可被yaml覆盖(tmp_path: Path) -> None:
-    settings = _load(
-        tmp_path,
-        "decision:\n  laya:\n    enabled: true\n    model: multilingual\n    timeout: 12.5\n",
-    )
-
-    assert settings.decision.laya.enabled is True
-    assert settings.decision.laya.model == "multilingual"
-    assert settings.decision.laya.timeout == 12.5
-
-
-def test_判断层超时必须为正数(tmp_path: Path) -> None:
-    config = tmp_path / "cosmos.yaml"
-    _ = config.write_text("decision:\n  jev:\n    timeout: 0\n", encoding="utf-8")
-
-    with pytest.raises(ValidationError):
-        _ = load_settings(config_file=config, env_file=tmp_path / ".env")
-
-
-def test_判断层连接池上限默认与覆盖(tmp_path: Path) -> None:
-    assert Settings().decision.laya.max_connections is None
-
-    settings = _load(tmp_path, "decision:\n  laya:\n    max_connections: 4\n")
-
-    assert settings.decision.laya.max_connections == 4
-
-
-def test_判断层连接池上限必须为正数(tmp_path: Path) -> None:
-    config = tmp_path / "cosmos.yaml"
-    _ = config.write_text("decision:\n  laya:\n    max_connections: 0\n", encoding="utf-8")
-
-    with pytest.raises(ValidationError):
-        _ = load_settings(config_file=config, env_file=tmp_path / ".env")
-
-
 # ---- 出厂配置守护 ----
 
 #: 出厂骨架：需要真实读一份，按相对本文件的路径取以免依赖工作目录
@@ -455,7 +406,7 @@ def _check_key_tree(raw: dict[object, object], model: type[BaseModel], key_path:
     """递归对拍：raw 的每个键都要落在 model 认识的键里，dict 值继续下钻到叶子。
 
     `键路径` 是当前层相对骨架根的路径（顶层为空串），报错时拼成完整路径——
-    例如 `decision.jev.timeot`，三级之后也能定位到具体是哪一段。
+    例如 `llm.chat.timeot`，三级之后也能定位到具体是哪一段。
     - 只在「值是 dict 且对应字段是 BaseModel 子类」时下钻，叶子与非模型字段都停下。
     """
     known = _field_and_alias_union(model)
@@ -477,7 +428,7 @@ def test_骨架的段与字段都被模型认识() -> None:
     """防 extra="ignore" 静默失效：对拍原始骨架的键与模型的字段树。
 
     从顶层一路递归到叶子：每一层的键都必须落在对应模型认识的键里，只要骨架里写了
-    某个模型不认识的键（含三级嵌套，如 decision.jev 下的键），它就会被 extra="ignore"
+    某个模型不认识的键（含三级嵌套，如 llm.chat 下的键），它就会被 extra="ignore"
     悄悄丢掉，这里当场指出是哪个键，并给出完整键路径。
     """
     raw = read_yaml(_SKELETON)

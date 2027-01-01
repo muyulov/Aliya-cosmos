@@ -1,4 +1,4 @@
-"""装配入口：15 个服务、启停、两个进程入口。"""
+"""装配入口：14 个服务、启停、两个进程入口。"""
 
 from __future__ import annotations
 
@@ -34,10 +34,10 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     return resolved
 
 
-def test_装配出十六个服务() -> None:
+def test_装配出十四个服务() -> None:
     manager = build_cosmos_manager(Settings())
     names = manager.names
-    assert len(names) == 16
+    assert len(names) == 14
     assert "bus" in names
     assert "cosmos.registry" in names
     assert "cosmos.runtime" in names
@@ -70,8 +70,8 @@ async def test_缺世界端口且关闭时能正常启动(settings: Settings) ->
 
 def test_core_入口行为不变() -> None:
     manager = build_manager(Settings())
-    assert len(manager.names) == 4
-    assert set(manager.names) == {"clock", "embedding", "llm", "decision"}
+    assert len(manager.names) == 2
+    assert set(manager.names) == {"clock", "llm"}
 
 
 def _port_busy(port: int) -> bool:

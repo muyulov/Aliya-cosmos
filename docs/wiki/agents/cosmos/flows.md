@@ -28,7 +28,6 @@ sequenceDiagram
     T->>P: touch() 更新活跃度、清空 typing
     T->>C: record_user() + build_context()
     C-->>T: ConversationContext
-    T->>P: 异步 update_mood(最近 N 条用户消息)
     T->>A: InboundEnvelope（含 readable）
     Note over A: 纯聊天，不需要 agent
     A->>T: deliver("在啊，怎么了？")
@@ -287,7 +286,7 @@ sequenceDiagram
     ],
     "signals_used": ["time", "presence", "history"],
     "confidence": 0.52,
-    "confidence_breakdown": {"model": 0.6, "time": 0.7, "presence": 0.8, "tasks": 0.5, "history": 0.7, "mood": 0.4},
+    "confidence_breakdown": {"model": 0.6, "time": 0.7, "presence": 0.8, "tasks": 0.5, "history": 0.7},
     "belief": {"online_prob": 0.35, "engagement": 0.4, "readiness": 0.45, "uncertainty": 0.55, "evidence_count": 3},
     "prediction_error": 0.18,
     "urgency": 0.4,

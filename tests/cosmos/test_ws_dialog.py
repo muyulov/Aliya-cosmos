@@ -28,7 +28,6 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     resolved = Settings()
     resolved.agent.control.socket_path = str(tmp_path / "aliya.sock")
     resolved.agent.cosmos.contract.state_dir = str(tmp_path / "state")
-    resolved.agent.cosmos.presence.mood.provider = "off"
     ws = resolved.agent.cosmos.terminal.ws
     ws.enabled = True
     ws.host = "127.0.0.1"

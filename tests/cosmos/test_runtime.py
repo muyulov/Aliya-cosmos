@@ -29,8 +29,6 @@ from agent.cosmos.services import AgentRegistryService, PresenceService
 from agent.cosmos.services.runtime import AgentRuntimeService
 from agent.cosmos.transport import BusService
 from core.config import Settings
-from core.decision.service import DecisionService
-from core.llm.service import LLMService
 from core.service import ClockService
 
 
@@ -411,9 +409,7 @@ async def test_子agent按权限读取状态(
     bus: BusService,
 ) -> None:
     service, registry = runtime
-    presence = PresenceService(
-        clock, DecisionService(settings.decision), LLMService(settings.llm), bus, settings.agent
-    )
+    presence = PresenceService(clock, bus, settings.agent)
     service.set_presence(presence)
     _ = await presence.apply(PresenceInput(online="online", is_typing=True))
     settings.agent.cosmos.presence.privacy.expose_to_subagents = True

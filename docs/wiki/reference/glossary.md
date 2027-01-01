@@ -4,7 +4,7 @@
 
 | 术语 | 含义 |
 | --- | --- |
-| `core` | 通用能力层：service / logger / config / llm / embedding / decision / agent |
+| `core` | 通用能力层：service / logger / config / llm / agent |
 | `agent.cosmos` | 主 agent 的编排实现：通信终端、调度中枢、状态感知 |
 | `agent.aliya` | Aliya 的实现：对话主体与控制入口，独立进程 |
 | `core.agent` | 工具 / Skill / MCP 的**零件库**，不含 ReAct 循环 |

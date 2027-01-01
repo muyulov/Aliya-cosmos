@@ -32,7 +32,6 @@ from agent.cosmos.services import (
 )
 from agent.cosmos.transport import BusService
 from core.config import Settings
-from core.decision.service import DecisionService
 from core.llm.service import LLMService
 from core.service import ClockService
 
@@ -131,8 +130,6 @@ async def services(
     )
     presence = PresenceService(
         clock,
-        cast("DecisionService", cast("object", None)),
-        cast("LLMService", cast("object", llm)),
         bus,
         settings.agent,
     )

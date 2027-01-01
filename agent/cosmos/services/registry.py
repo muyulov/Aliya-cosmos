@@ -26,7 +26,7 @@ from core.service import Service
 
 #: 协议里声明的状态字段；越界字段一律拒绝
 KNOWN_PRESENCE_FIELDS: frozenset[str] = frozenset(
-    {"online", "activity", "typing", "mood", "task_context", "env"}
+    {"online", "activity", "typing", "task_context", "env"}
 )
 
 #: 中文/英文关键词 → 能力标签。注册表不调模型，靠这张小表把「改一下」这类

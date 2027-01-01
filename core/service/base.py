@@ -77,7 +77,7 @@ class HealthStatus:
 def not_running_detail(state: ServiceState) -> str:
     """服务未运行时的健康检查详情。
 
-    措辞收在一处：基类默认实现与 llm / embedding 这类自建连接的服务都复用它，
+    措辞收在一处：基类默认实现与 llm 这类自建连接的服务都复用它，
     免得同一句话在三处各写一遍、改一处漏一处。
     """
     return f"服务未运行，当前状态 {state.value}"

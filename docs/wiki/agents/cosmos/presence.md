@@ -12,8 +12,7 @@
 
 | 内部有什么 | 呈现给她什么 |
 | --- | --- |
-| 六类字段的完整快照 | 平板上自然可见的线索：在不在、有没有在打字、多久没消息、是不是在等结果 |
-| 情绪数值与置信度 | 默认不进常驻项；只在有文本证据时作为「语气」参考，且措辞必须像她自己的观察 |
+| 五类字段的完整快照 | 平板上自然可见的线索：在不在、有没有在打字、多久没消息、是不是在等结果 |
 | 原始时间戳与计数 | 相对时间与一句话结论 |
 
 「默认」指的是常驻面板与主动推送。她主动查（`get_presence()`）时可以看得更多，但仍受采集开关与她自己的关闭设置约束——**不看是默认，看是她的选择**。
@@ -24,14 +23,13 @@
 
 ---
 
-## 1. 六条硬约束
+## 1. 五条硬约束
 
 | 约束 | 含义 | 违反后果 |
 | --- | --- | --- |
 | 最小必要 | 只采集对话与协作所需的状态，不采集内容与无关隐私 | 越界采集，用户失去信任 |
 | 可关闭 | 每类字段独立开关，整体可一键关闭；Aliya 也能要求不看某一项 | 无法适配不同部署场景 |
 | 不猜 | 拿不到就标 `unknown`，禁止用模型推断填充 | Aliya 基于幻觉做决策 |
-| 不编造情绪 | 情绪信号必须有真实文本证据 + 置信度 | 「检测到你难过」式冒犯 |
 | 永不回显 | 用户状态只给 Aliya，绝不写进给用户的消息 | 用户被监视感 |
 | 对等 | 她自己要求不被监测，就不该拿到别人的监控视角 | 人设崩塌：双标且不自知 |
 
@@ -100,31 +98,7 @@ class TypingInfo(BaseModel):
 
 输入状态依赖通道能力（WebSocket 输入中事件 / 客户端上报）。通道不支持时 `available=false`，**不要用「收到消息」倒推「刚才在输入」**。
 
-### 2.4 情绪信号
-
-```python
-class MoodInfo(BaseModel):
-    valence: float          # -1（负面）~ 1（正面）
-    energy: float           # 0（低沉）~ 1（高涨）
-    confidence: float       # 0–1，信号可信度
-    source: Literal["decision", "llm", "explicit", "none"]
-    evidence_count: int     # 参与判断的消息条数
-    updated_at: datetime
-```
-
-约束：
-
-| 约束 | 说明 |
-| --- | --- |
-| 必须有证据 | 只在用户发了消息后更新；无消息时沿用旧值但 `stale=true`，超过 30 分钟回落为 `unknown` |
-| 必须给置信度 | 低于 `min_confidence`（默认 0.5）时不给结论，只标 `unknown` |
-| 三种来源 | `decision`：`core.decision` 的 `score()` 批量打分（便宜、快）；`llm`：`core.llm.chat_structured` 结构化输出（准、贵）；`explicit`：用户自己说了「我今天很累」 |
-| `explicit` 优先 | 用户明说的情绪覆盖模型判断 |
-| 不落日志 | 情绪数值只存在于内存快照，不进日志、不进磁盘 |
-
-`core.decision` 的 `confidence` 跨后端不可比（Jev 与 Laya 算法不同），阈值必须按 `result.backend` 分别校准，见[判断层](../../capabilities/decision.md)。
-
-### 2.5 任务上下文
+### 2.4 任务上下文
 
 ```python
 class TaskContextInfo(BaseModel):
@@ -137,7 +111,7 @@ class TaskContextInfo(BaseModel):
 
 `awaiting_result` 由 `DispatchService` 与 `TerminalService` 共同维护：用户提交任务后置 `true`，结果已回传用户后置 `false`。它不进用户侧消息，只用于 Aliya 判断「要不要先报进度」。
 
-### 2.6 环境信号
+### 2.5 环境信号
 
 ```python
 class EnvInfo(BaseModel):
@@ -202,7 +176,6 @@ type PresenceTone = Literal["calm", "engaged", "waiting", "away", "unknown"]
 | 说状态，不评价人 | `你最近很冷淡` | `你最近 2 小时没说话` |
 | 给结论，不堆字段 | `online=true, typing=false` | `你在线，5 分钟没说话了` |
 | 时间用相对量 | `最后消息 2026-11-07 09:12` | `5 分钟没说话了` |
-| 情绪必须带证据与置信度 | `你情绪低落` | `你语气有点低（把握不大，基于最近 3 条消息）` |
 | 不给操纵建议 | `你现在好说话，趁机提要求` | `可以正常聊` |
 | 未知就说未知 | `你应该在忙` | `不知道你现在什么情况` |
 
@@ -216,12 +189,10 @@ type PresenceTone = Literal["calm", "engaged", "waiting", "away", "unknown"]
     "online": {"state": "offline", "since": "2026-11-07T19:01:00+08:00", "last_seen_at": "2026-11-07T19:01:00+08:00"},
     "activity": {"last_message_at": "2026-11-07T19:01:00+08:00", "messages_last_15m": 0, "messages_today": 12, "session_duration_seconds": null, "silence_seconds": 7320},
     "typing": {"is_typing": false, "typing_started_at": null, "typing_paused_seconds": null},
-    "mood": {"valence": 0.1, "energy": 0.4, "confidence": 0.55, "source": "decision", "evidence_count": 3, "updated_at": "2026-11-07T19:00:58+08:00"},
     "task_context": {"awaiting_result": false, "awaiting_task_id": null, "awaiting_since": null, "has_pending_tasks": false, "pending_count": 0},
     "env": {"timezone": "Asia/Shanghai", "local_time": "2026-11-07T21:03:12+08:00", "period": "evening", "device": "mobile"}
   },
   "availability": {
-    "mood": {"available": true, "reason": null},
     "typing": {"available": false, "reason": "channel_not_supported"},
     "env": {"available": true, "reason": null}
   },
@@ -243,11 +214,8 @@ type PresenceTone = Literal["calm", "engaged", "waiting", "away", "unknown"]
 
 | 边界 | 规则 |
 | --- | --- |
-| 默认不显示情绪 | `panel.show_mood=false`：情绪字段仍在快照里，但不进常驻面板。她想知道可以问（`get_presence()`），但不主动推给她 |
 | 只显示通信中可见的线索 | 在不在、有没有在打字、多久没消息、是不是在等结果。这些线索之外的字段默认折叠 |
 | 她可以关 | `ControlService.set_presence_visibility(fields)`：她可以要求「别让我看这个」，cosmos 立即停止推送该字段，且不解释原因 |
-
-为什么情绪默认不进面板：她反感被窥探，也就不会盯着别人的情绪数值看。真要用，也应该像人一样——从一句「今天有点累」里听出来，而不是从一条曲线里读出来。
 
 面板文案与她的台词必须分开：
 
@@ -273,7 +241,6 @@ cosmos 只负责第一行。第二、三行是 Aliya 的事，通道不得代写
 | `typing.is_typing` | 变化才推；开始输入立即推（下游据此决定要不要等），停顿 > 3s 视为结束，避免每个按键都推 | 开始 0s / 结束 3s |
 | `activity.silence_seconds` | 不单独推，只随 `state` 变化带出 | —— |
 | `task_context.awaiting_result` | 变化即推 | 1s |
-| `mood` | `valence` 或 `energy` 变化超过 `mood_delta_threshold`（默认 0.25）且 `confidence ≥ 0.5` | 5 分钟 |
 | `env.period` | 跨越时段边界 | 1 分钟 |
 | `env.device` | 变化即推 | 30s |
 
@@ -313,7 +280,6 @@ class PresenceChanged(BaseModel):
 | 消息时间戳、条数 | 消息内容本身（已在对话上下文里，不重复入状态） |
 | 在线 / 离开 / 离线 | 精确地理位置、IP 归属地 |
 | 是否正在输入 | 输入了什么、删改了几次 |
-| 消息语气派生的情绪倾向 | 通讯录、社交关系、第三方账号 |
 | 时区与设备类型 | 剪贴板、屏幕内容、进程列表、其他应用使用情况 |
 | 是否有未完成任务 | 任务内容以外的工作习惯画像 |
 
@@ -325,20 +291,19 @@ class PresenceChanged(BaseModel):
 | --- | --- | --- |
 | 原始快照 | 24 小时 | 内存环形缓冲 |
 | 聚合指标（日均活跃时段等） | 30 天 | 本地 JSON / SQLite |
-| 情绪数值 | 不落盘 | 内存，进程退出即消失 |
 | 日志 | 不记录任何状态值 | —— |
 
 ### 5.3 谁能看
 
 | 主体 | 权限 |
 | --- | --- |
-| Aliya | 看 `PresenceSnapshot`（情绪默认不主动呈现，可要求关闭任一字段，见 3.4） |
+| Aliya | 看 `PresenceSnapshot`（可要求关闭任一字段，见 3.4） |
 | 世界推理 agent | 看 `WorldInput.presence`（字段子集，见 07 章） |
 | 子 agent | **默认看不到**；需 `permissions.read_presence=true` 且只给 `presence_fields` 白名单 |
 | 用户 | 可在设置里查看「采集了什么」并逐项关闭 |
 | 日志 / 外部系统 | 看不到 |
 
-子 agent 拿到用户状态的风险很高（编辑 agent 为什么要知道用户情绪？），所以默认全拒，且即使打开也只给白名单字段的**原始值**，不给 `readable`（避免下游二次解读）。
+子 agent 拿到用户状态的风险很高（编辑 agent 为什么要知道用户是否在等结果？），所以默认全拒，且即使打开也只给白名单字段的**原始值**，不给 `readable`（避免下游二次解读）。
 
 ### 5.4 永不回显
 
@@ -379,7 +344,7 @@ flowchart TD
 
 cosmos 不做「该不该主动说话」的判断。它只负责：**把状态说清楚 + 把变化推过去 + 在 Aliya 决定说话时做好投递与节流**。
 
-这里还有一层人设上的分寸：她清楚地知道被盯着是什么感觉（所以才要关掉 HRM），因此「看到你在线」不构成打扰的理由。cosmos 给的信息越像监控，越容易把她的主动变成骚扰。这也是情绪默认不进面板、只给「适不适合说话」的结论的原因之一。
+这里还有一层人设上的分寸：她清楚地知道被盯着是什么感觉（所以才要关掉 HRM），因此「看到你在线」不构成打扰的理由。cosmos 给的信息越像监控，越容易把她的主动变成骚扰。这也是用户状态只给「适不适合说话」的结论、不铺开原始指标的原因之一。
 
 主动消息的节流规则（最小间隔、免打扰时段、连续未回应降频）由 `TerminalService` 执行，见 [terminal.md](terminal.md#7-异步推送与主动消息)。
 
@@ -393,7 +358,6 @@ cosmos 不做「该不该主动说话」的判断。它只负责：**把状态�
 | 采集开关关闭 | 同上，`reason="disabled_by_config"` |
 | 快照超过 `ttl_seconds` 未被刷新 | `readable.stale=true`，文案加「（状态可能已过期）」 |
 | `PresenceService` 未启动 | `get_presence()` 返回 `unknown` 快照，不抛错 |
-| 情绪模型不可用（decision/llm 都未配） | `source="none"`，`available=false`，`readable` 不含情绪描述 |
 | 所有字段都不可用 | `summary="不知道你现在什么情况"`，`hint="按最保守的来"` |
 
 **降级的第一原则是不假装知道**。宁愿 Aliya 看到「未知」，也不要她基于瞎猜去做主动打扰。
@@ -412,24 +376,17 @@ agent:
         online: true
         activity: true
         typing: true
-        mood: true
         task_context: true
         env: true
       idle_after_seconds: 300
       offline_after_seconds: 900
-      mood:
-        provider: decision        # decision / llm / off
-        min_confidence: 0.5
-        stale_after_seconds: 1800
-        delta_threshold: 0.25
       push:
         min_interval_seconds: 5
         typing_settle_seconds: 3
       panel:
-        show_mood: false          # 情绪默认不进常驻面板，见 3.4
         show_device: false        # 设备类型只在需要时给出
         aliya_can_hide: true      # Aliya 可要求关闭任一字段
-        collapsed_fields: [mood, env.device]
+        collapsed_fields: [env.device]
       privacy:
         allow_timezone: true
         allow_device: true

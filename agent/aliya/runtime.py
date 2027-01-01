@@ -1537,7 +1537,7 @@ class AliyaRuntime:
                 "role": "system",
                 "content": (
                     f"把对话压成不超过 {self._config.memory.summary_chars} 字的中文摘要。"
-                    "只保留稳定事实、关系和未完成的事，不写情绪数值与内部标识。"
+                    "只保留稳定事实、关系和未完成的事，不写内部标识。"
                 ),
             },
             {

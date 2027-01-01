@@ -6,7 +6,7 @@
 
 | 层次 | 目录 | 一句话职责 |
 | --- | --- | --- |
-| 通用能力层 | `core/` | 服务容器、配置、日志、LLM、向量、判断、Agent 工具零件库；不依赖 `agent` |
+| 通用能力层 | `core/` | 服务容器、配置、日志、LLM、Agent 工具零件库；不依赖 `agent` |
 | 主 agent | `agent/cosmos/` | 契约模型、常驻服务、子 agent 注册、传输、世界推理、进程入口 |
 | 对话主体 | `agent/aliya/` | 回合循环、记忆、生活状态机、自主行动、提示词、控制面客户端 |
 | 数据 | `data/` | 配置、人设、技能、船图与运行时状态 |
@@ -23,14 +23,14 @@
 | `base.py` | `Service` 基类：状态机（`ServiceState`）、`HealthStatus`、`label` / `running` / `log_error`，可覆盖启停超时（`Unset`） |
 | `manager.py` | `ServiceManager`：类型注册、惰性装配、按依赖分层启动、逆序回滚与停止、单服务超时、健康检查、`lifespan()` |
 | `clock_service.py` | `ClockService`：统一、可替换的时间来源与时区 |
-| `registry.py` | `build_manager()`：装配 core 的 4 个服务（Clock / Embedding / LLM / Decision） |
+| `registry.py` | `build_manager()`：装配 core 的 2 个服务（Clock / LLM） |
 
 ### 2.2 core/config —— 配置
 
 | 模块 | 职责 |
 | --- | --- |
 | `loader.py` | 读取 `.env` 与 YAML、`${VAR}` / `${VAR:默认}` / `$$` 占位符插值、`ConfigError` |
-| `settings.py` | pydantic 配置模型全量定义（应用、日志、服务、时钟、LLM、向量、判断、cosmos / Aliya 全部节点）、`load_settings()` / `get_settings()`、未知键告警 |
+| `settings.py` | pydantic 配置模型全量定义（应用、日志、服务、时钟、LLM、cosmos / Aliya 全部节点）、`load_settings()` / `get_settings()`、未知键告警 |
 
 ### 2.3 core/logger —— 日志
 
@@ -54,28 +54,7 @@
 
 详见[LLM 层](../capabilities/llm.md)。
 
-### 2.5 core/embedding —— 向量
-
-| 模块 | 职责 |
-| --- | --- |
-| `service.py` | `EmbeddingService`：`embed`、`embed_many`、维度截断、批量切片 |
-| `encoder.py` | `RemoteEncoder`、`EncodedVector` / `EncodeResult`、`build_encoder()` |
-| `errors.py` | 错误树（`EmbeddingError` 及其子类） |
-
-详见[向量层](../capabilities/embedding.md)。
-
-### 2.6 core/decision —— 判断
-
-| 模块 | 职责 |
-| --- | --- |
-| `service.py` | `DecisionService`：`predict` / `predict_many` / `choose` / `rate` / `ask`；laya / jev 两端点；按状态码退避重试 |
-| `questions.py` | `choice` / `score` / `noul` 三原语构造器 |
-| `client.py` | 客户端工厂 `build_client()` |
-| `errors.py` | 错误树（`DecisionError` 及其子类） |
-
-详见[判断层](../capabilities/decision.md)。
-
-### 2.7 core/agent —— 工具零件库
+### 2.5 core/agent —— 工具零件库
 
 | 模块 | 职责 |
 | --- | --- |
@@ -89,7 +68,7 @@
 
 详见[Agent 工具层](../capabilities/tools.md)。
 
-### 2.8 入口与工具
+### 2.6 入口与工具
 
 | 模块 | 职责 |
 | --- | --- |
@@ -172,7 +151,7 @@ cosmos 注册的 12 个服务：`BusService` + 上表 11 个 `Service` 子类。
 
 | 模块 | 职责 |
 | --- | --- |
-| `assembly.py` | `build_cosmos_manager()`：装配 core 4 个 + cosmos 12 个服务并做跨服务注入 |
+| `assembly.py` | `build_cosmos_manager()`：装配 core 2 个 + cosmos 12 个服务并做跨服务注入 |
 | `app.py` | cosmos 进程入口，等待 Aliya 连接 |
 | `cli.py` | 终端通道入口：`ConsoleUserChannel` 把 stdin 接成用户通道 |
 | `errors.py` | `CosmosError` 错误树 |
@@ -247,7 +226,7 @@ cosmos 注册的 12 个服务：`BusService` + 上表 11 个 `Service` 子类。
 | --- | --- |
 | `tests/agent/` | `core.agent` 的工具、注册表、Skill、MCP、工作区 |
 | `tests/config/`、`tests/logger/`、`tests/service/`、`tests/test_main.py` | core 基础设施 |
-| `tests/llm/`、`tests/embedding/`、`tests/decision/` | core 能力层 |
+| `tests/llm/` | core 能力层 |
 | `tests/cosmos/` | cosmos 契约、服务、传输、世界推理与流程 |
 | `tests/aliya/` | Aliya 回合、记忆、生活层、主动性、提示词、端口 |
 | `docs/wiki/` + `mkdocs.yml` | 文档站点源文件与配置 |

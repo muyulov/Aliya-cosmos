@@ -13,7 +13,7 @@ uv sync
 # 启动基础服务（Ctrl-C 优雅关闭）
 uv run python -m core.main
 
-# 启动主 agent（core 4 个服务 + cosmos 12 个服务）
+# 启动主 agent（core 2 个服务 + cosmos 12 个服务）
 ALIYA_CONTROL_TOKEN=dev uv run python -m agent.cosmos.app
 
 # 另开终端，启动 Aliya（先 cosmos 后 Aliya）
@@ -50,7 +50,7 @@ uv run mkdocs build --strict   # 校验链接与导航
 ## 目录结构
 
 ```text
-core/           通用能力层：service / logger / config / llm / embedding / decision / agent
+core/           通用能力层：service / logger / config / llm / agent
 agent/cosmos/   主 agent：契约、常驻服务、总线、装配、进程入口、终端通道
 agent/aliya/    Aliya：独立进程、UDS 控制面客户端、回合循环、记忆与自主行动
 data/           配置与运行数据（config 可提交，state / Aliya / memory 为运行时产物）

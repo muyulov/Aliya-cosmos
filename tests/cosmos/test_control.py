@@ -37,7 +37,6 @@ from agent.cosmos.services import (
 )
 from agent.cosmos.transport import BusService, MemoryUserChannel
 from core.config import Settings
-from core.decision.service import DecisionService
 from core.llm.service import LLMService
 from core.service import ClockService
 
@@ -105,8 +104,6 @@ async def env(
     )
     presence = PresenceService(
         clock,
-        cast("DecisionService", cast("object", None)),
-        cast("LLMService", cast("object", llm)),
         bus,
         settings.agent,
     )
@@ -168,7 +165,6 @@ async def test_协商返回十个主题(env: Env) -> None:
     assert len(caps.event_topics) == 10
     assert caps.api_version == "1.0"
     assert caps.limits["max_parallel"] == 3
-    assert "presence.mood" in caps.features
     assert "world" not in caps.features
 
 
@@ -247,7 +243,7 @@ async def test_消息转发到终端(env: Env, settings: Settings) -> None:
 async def test_状态读取转发(env: Env) -> None:
     snapshot = env.control.get_presence()
     assert snapshot.ttl_seconds == 30
-    await env.control.set_presence_visibility(["mood"])
+    await env.control.set_presence_visibility(["typing"])
     assert await env.control.get_link_state() == "up"
     assert await env.control.get_world_view() is None
     await env.control.set_aliya_context(AliyaContext(phase="daily"))

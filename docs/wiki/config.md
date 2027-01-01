@@ -54,18 +54,6 @@ log:
 | `service.stop_timeout` | `30` | 单个服务 `stop()` 的超时秒数，必须为正数；同上 |
 | `clock.tz` | `Asia/Shanghai` | 全局时区：时钟服务、日志时间戳、Aliya 落盘与控制面握手共用；代码内置默认 `UTC`，非法值在配置加载期报错 |
 
-`embedding` 是独立的向量化端点，与 llm 分开配（DeepSeek 没有 embedding 端点，两家通常不是同一个服务）：
-
-| 字段 | 仓库当前值 | 说明 |
-| --- | --- | --- |
-| `base_url` | `http://127.0.0.1:9080/v1` | OpenAI 兼容端点地址（仓库骨架指向本地 llama.cpp）；代码内置默认是阿里云 compatible-mode |
-| `api_key` | `local` | YAML 里写 `${EMBEDDING_API_KEY:local}`；本地端点不校验鉴权，只是需要一个非空占位。留空则该端点不可用（只警告，不影响启动） |
-| `model` | `Qwen3-Embedding-4B-Q4_K_M` | 向量化模型；代码内置默认是 `text-embedding-v3` |
-| `timeout` | `60` | 单次请求超时秒数，必须为正数 |
-| `retries` | `2` | SDK 重试次数，`0` 关闭 |
-| `batch_size` | `10` | 单次请求最多几条文本；阿里 v3 上限就是 10（v1/v2 为 25、OpenAI 为 2048），超了会 400 |
-| `dimensions` | `null` | `null` 用模型原始维度；设值则请求截断，做不到的模型会报错 |
-
 `llm.chat` / `llm.vision` 是两个端点，字段完全相同（可指向同一服务，也可分开接不同供应商）：
 
 | 端点字段 | 仓库当前值 | 说明 |
@@ -78,18 +66,6 @@ log:
 | `structured_mode` | `json_object` | 结构化输出模式。仓库骨架用 `json_object`（DeepSeek 不支持 `json_schema`），该模式要求提示词里出现 json 字样；换成支持 `json_schema` 的端点时可改回 |
 | `temperature` | `null` | 温度，`null` 表示不传该参数（用服务端默认） |
 | `max_tokens` | `null` | 最大输出 token，`null` 表示不传该参数 |
-
-`decision.jev`（云端）与 `decision.laya`（本地 laya-serve）是两个端点，字段完全相同，同一套 `/systemone` 协议；`base_url` 只写到 `/v1` 为止，路径 `/systemone` 由代码补上：
-
-| 端点字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `false` | 是否启用该端点；两个端点默认都关着，进程照常启动，调用时才报未启用 |
-| `base_url` | jev `https://api.typesafe.ai/v1` / laya `http://127.0.0.1:8000/v1` | 端点地址，只写到 `/v1`，路径 `/systemone` 由代码补 |
-| `api_key` | 空 | 密钥，YAML 里写 `${TYPESAFE_API_KEY:}` / `${LAYA_API_KEY:}` 由 `.env` 提供；留空则不发 `Authorization` 头（laya-serve 默认不要求认证） |
-| `model` | jev `jev-latest` / laya 空 | 该端点的模型；Jev 必填（空会 422），Laya 留空表示不带 `model` 字段、交给 Router 按语种自动选 checkpoint |
-| `timeout` | `60` | 单次请求超时秒数，必须为正数 |
-| `retries` | `2` | 429 / 502 / 503 / 504 / 529 的退避重试次数，`0` 关闭 |
-| `max_connections` | `null` | 该端点连接池上限；`null` 用 httpx2 默认。并发 `predict_many` 时用它压住对端点的连接数 |
 
 ## 失败行为
 

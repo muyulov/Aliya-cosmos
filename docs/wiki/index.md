@@ -23,7 +23,7 @@
 | [快速开始](getting-started.md) | 安装、启动、常用命令、目录结构 |
 | [架构](architecture/overview.md) | 进程拓扑、消息流向、代码边界 |
 | [配置](config.md) | YAML 骨架、占位符、全部配置项、失败行为 |
-| [能力层](capabilities/llm.md) | LLM / 向量 / 判断 / Agent 工具四层的接口与约定 |
+| [能力层](capabilities/llm.md) | LLM / Agent 工具两层的接口与约定 |
 | [Agent](agents/index.md) | cosmos 的 11 项规范与 Aliya 的实现边界 |
 | [开发指南](development/index.md) | 工具、Skill、MCP、ReAct、测试门禁 |
 | [运维](operations/logging.md) | 日志、部署形态、隐私边界 |

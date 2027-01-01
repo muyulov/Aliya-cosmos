@@ -38,7 +38,6 @@ from agent.cosmos.world.reasoning import (
     WorldInferenceDraft,
 )
 from core.config import Settings
-from core.decision.service import DecisionService
 from core.llm.service import LLMService
 from core.service import ClockService
 
@@ -185,8 +184,6 @@ def make_service(
     runtime = AgentRuntimeService(registry, bus, clock, settings.agent)
     presence = PresenceService(
         clock,
-        cast(DecisionService, cast(object, None)),
-        cast(LLMService, cast(object, None)),
         bus,
         settings.agent,
     )
@@ -550,7 +547,7 @@ async def test_置信度被分解并校准(settings: Settings, clock: ClockServi
     result = await service.refresh(force=True)
     assert result is not None
     assert result.confidence < 1.0
-    assert {"model", "time", "presence", "tasks", "history", "mood"} <= set(
+    assert {"model", "time", "presence", "tasks", "history"} <= set(
         result.confidence_breakdown
     )
     assert result.interruptibility is not None

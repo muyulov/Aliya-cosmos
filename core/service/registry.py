@@ -10,8 +10,6 @@
 from __future__ import annotations
 
 from core.config import Settings
-from core.decision.service import DecisionService
-from core.embedding.service import EmbeddingService
 from core.llm.service import LLMService
 from core.service.clock_service import ClockService
 from core.service.manager import ServiceManager
@@ -23,5 +21,5 @@ def build_manager(settings: Settings | None = None) -> ServiceManager:
     注册顺序即依赖顺序（`ServiceManager` 会据此分层并按序启动）。
     """
     manager = ServiceManager(settings)
-    manager.register(ClockService, EmbeddingService, LLMService, DecisionService)
+    manager.register(ClockService, LLMService)
     return manager

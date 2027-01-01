@@ -42,7 +42,6 @@ from agent.cosmos.contracts import (
     AgentTaskView,
     Artifact,
     EnvInfo,
-    MoodInfo,
     OnlineInfo,
     PlannedTask,
     PresenceSnapshot,
@@ -355,7 +354,6 @@ class AgentRuntimeService(Service):
             "online": OnlineInfo(),
             "activity": ActivityInfo(),
             "typing": TypingInfo(),
-            "mood": MoodInfo(),
             "task_context": TaskContextInfo(),
             "env": EnvInfo(),
         }

@@ -10,14 +10,14 @@ agent.aliya  ──►  agent.cosmos.contracts / ControlPort  ──►  core.*
 
 ```text
 service → (config, logger)
-embedding / llm / decision → (config, logger, service)
+llm → (config, logger, service)
 agent → (config, llm, logger)
 agent.cosmos → core
 ```
 
 反向不成立。`service` 层不引用任何框架，可被 CLI、定时任务、测试直接复用。
 
-唯一的例外是 `core/service/registry.py`：它要 import 具体服务类才能完成注册，因此这个模块反向依赖 `embedding` / `llm` / `decision`；它也因此不挂在 `core/service/__init__.py` 上（会成环），装配入口直接从 `core.service.registry` 取。
+唯一的例外是 `core/service/registry.py`：它要 import 具体服务类才能完成注册，因此这个模块反向依赖 `llm`；它也因此不挂在 `core/service/__init__.py` 上（会成环），装配入口直接从 `core.service.registry` 取。
 
 ## 2. 与 `agent/aliya` 的边界
 
@@ -73,7 +73,7 @@ agent.cosmos → core
 | 执行编辑、读写文件等业务操作 | 子 agent |
 | 修改或解释世界推理结论 | 不改写，原样转发 |
 | 采集用户在设备上的隐私数据（剪贴板、屏幕、位置） | 不采集 |
-| 向用户回显用户状态（"检测到你情绪低落"） | 永不 |
+| 向用户回显用户状态（"检测到你离线很久"） | 永不 |
 | 记忆长期人格设定与关系进展 | Aliya |
 | 承担子 agent 内部的 ReAct 循环 | 子 agent，用 `core.agent` 自行组装 |
 | 向 Aliya 解释时间同步原理、装置构成、信号来源 | 永不（人设要求维持信息差） |

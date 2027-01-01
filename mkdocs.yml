@@ -73,8 +73,6 @@ nav:
   - 配置: config.md
   - 能力层:
       - LLM: capabilities/llm.md
-      - 向量: capabilities/embedding.md
-      - 判断: capabilities/decision.md
       - Agent 工具: capabilities/tools.md
   - Agent:
       - 总览: agents/index.md

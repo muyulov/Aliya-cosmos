@@ -50,7 +50,6 @@ def test_动态窗口高显著更短(settings: Settings) -> None:
 
 def test_未知来源不打分(settings: Settings) -> None:
     policy = _policy(settings)
-    assert policy.score("mood", {"delta": 0.7}) is not None
     assert policy.score(cast("TriggerKind", cast("object", "mystery"))) is None
 
 

@@ -99,7 +99,7 @@ for call in reply.tool_calls:
 `agent/cosmos` 是 Aliya 的主 agent，本身不改 `core` 的任何行为，只在其上叠加服务：
 
 ```text
-core 的 4 个服务（clock / embedding / llm / decision）
+core 的 2 个服务（clock / llm）
   + BusService
   + AgentRegistryService / AgentRuntimeService / DesktopService / PresenceService
   + ConversationService / DispatchService / WorldBridgeService / TerminalService / ControlService

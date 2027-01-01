@@ -63,7 +63,6 @@ def test_仓库配置骨架可加载() -> None:
         ({"dispatch": {"auto_threshold": 1.5}}, "阈值在 0 到 1"),
         ({"dispatch": {"mode": "yolo"}}, "模式只有两种"),
         ({"link": {"queue_limit": 0}}, "队列至少 1"),
-        ({"presence": {"mood": {"provider": "vibes"}}}, "情绪来源闭集"),
     ],
 )
 def test_非法值报校验错误(payload: dict[str, object], reason: str) -> None:

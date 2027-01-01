@@ -102,22 +102,6 @@ class ClockSettings(BaseModel):
         return value
 
 
-class EmbeddingSettings(BaseModel):
-    """文本向量化端点配置。
-
-    与 llm 分开配：DeepSeek 没有 embedding 端点，两家通常不是同一个服务。
-    `dimensions` 为 None 表示用模型原始维度，设值则请求截断（做不到的模型会报错）。
-    """
-
-    base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    api_key: str = ""  # YAML 里写 ${DASHSCOPE_API_KEY:}，留空表示该端点未启用
-    model: str = "text-embedding-v3"
-    timeout: float = Field(default=60.0, gt=0)  # 单次请求超时（秒）
-    retries: int = Field(default=2, ge=0)  # SDK 重试次数，0 关闭
-    batch_size: int = Field(default=10, gt=0)  # 单次请求最多几条文本
-    dimensions: int | None = Field(default=None, gt=0)  # None = 用模型原始维度；设值则请求截断
-
-
 class LLMEndpointSettings(BaseModel):
     """一个 LLM 端点的配置：连接参数与采样参数都归端点自己。
 
@@ -144,41 +128,6 @@ class LLMSettings(BaseModel):
 
     chat: LLMEndpointSettings = LLMEndpointSettings()
     vision: LLMEndpointSettings = LLMEndpointSettings()
-
-
-#: 判断层的两个端点名。laya 是本地 laya-serve，jev 是 TypeSafe 云端。
-type Backend = Literal["jev", "laya"]
-
-
-class DecisionEndpointSettings(BaseModel):
-    """一个判断端点的配置。
-
-    `model` 为空表示「请求体里不带 model 字段」：Laya 靠这个走 Router 自动路由，
-    Jev 则会 422（它的 model 是必填）。传空串或 null 都不等于「不传」。
-
-    `base_url` / `model` 的默认值由 `DecisionSettings` 按端点给（jev 与 laya 不同），
-    别拿裸的 `DecisionEndpointSettings()` 去建客户端。
-    """
-
-    enabled: bool = False
-    base_url: str = ""
-    api_key: str = ""  # 留空则不发 Authorization 头（laya-serve 默认不要求认证）
-    model: str = ""
-    timeout: float = Field(default=60.0, gt=0)  # 单次请求超时（秒）
-    retries: int = Field(default=2, ge=0)  # 429/502/503/504/529 退避重试次数，0 关闭
-    #: 连接池上限：并发 predict / predict_many 时压住对端点的连接数；None 用 httpx2 默认
-    max_connections: int | None = Field(default=None, gt=0)
-
-
-class DecisionSettings(BaseModel):
-    """判断层配置：jev 云端与 laya 本地是两个端点，字段相同、协议相同。"""
-
-    jev: DecisionEndpointSettings = DecisionEndpointSettings(
-        base_url="https://api.typesafe.ai/v1", model="jev-latest"
-    )
-    laya: DecisionEndpointSettings = DecisionEndpointSettings(
-        base_url="http://127.0.0.1:8000/v1", model=""
-    )
 
 
 def _warn_unknown_keys(model: type[BaseModel], data: dict[str, object]) -> None:
@@ -269,25 +218,13 @@ class AgentDesktopSettings(_AgentConfigNode):
 
 
 class AgentPresenceFieldSettings(_AgentConfigNode):
-    """六类用户状态字段的采集开关。"""
+    """五类用户状态字段的采集开关。"""
 
     online: bool = True
     activity: bool = True
     typing: bool = True
-    mood: bool = True
     task_context: bool = True
     env: bool = True
-
-
-class AgentMoodSettings(_AgentConfigNode):
-    """情绪信号（04 章 2.4）。"""
-
-    provider: Literal["decision", "llm", "off"] = "decision"
-    backend: Backend = "laya"
-    min_confidence: float = Field(default=0.5, ge=0, le=1)
-    stale_after_seconds: int = Field(default=1800, gt=0)
-    delta_threshold: float = Field(default=0.25, ge=0, le=1)
-    window_messages: int = Field(default=5, ge=1)
 
 
 class AgentPresencePushSettings(_AgentConfigNode):
@@ -295,16 +232,14 @@ class AgentPresencePushSettings(_AgentConfigNode):
 
     min_interval_seconds: float = Field(default=5.0, ge=0)
     typing_settle_seconds: float = Field(default=3.0, ge=0)
-    mood_min_interval_seconds: float = Field(default=300.0, ge=0)
 
 
 class AgentPresencePanelSettings(_AgentConfigNode):
     """常驻面板的展示边界（04 章 3.4）。"""
 
-    show_mood: bool = False
     show_device: bool = False
     aliya_can_hide: bool = True
-    collapsed_fields: list[str] = Field(default_factory=lambda: ["mood", "env.device"])
+    collapsed_fields: list[str] = Field(default_factory=lambda: ["env.device"])
 
 
 class AgentPresencePrivacySettings(_AgentConfigNode):
@@ -344,7 +279,6 @@ class AgentPresenceSettings(_AgentConfigNode):
     fields: AgentPresenceFieldSettings = AgentPresenceFieldSettings()
     idle_after_seconds: int = Field(default=300, gt=0)
     offline_after_seconds: int = Field(default=900, gt=0)
-    mood: AgentMoodSettings = AgentMoodSettings()
     push: AgentPresencePushSettings = AgentPresencePushSettings()
     panel: AgentPresencePanelSettings = AgentPresencePanelSettings()
     privacy: AgentPresencePrivacySettings = AgentPresencePrivacySettings()
@@ -791,9 +725,7 @@ class Settings(BaseModel):
     log: LogSettings = LogSettings()
     service: ServiceSettings = ServiceSettings()
     clock: ClockSettings = ClockSettings()
-    embedding: EmbeddingSettings = EmbeddingSettings()
     llm: LLMSettings = LLMSettings()
-    decision: DecisionSettings = DecisionSettings()
     agent: AgentSettings = AgentSettings()
 
     #: 本次配置的来源；由 load_settings() 写入，直接构造实例时保持 None

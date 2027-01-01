@@ -60,27 +60,17 @@ agent:
         online: true
         activity: true
         typing: true
-        mood: true
         task_context: true
         env: true
       idle_after_seconds: 300 # online → away
       offline_after_seconds: 900 # away → offline
-      mood:
-        provider: decision # decision（core.decision，便宜）/ llm / off
-        backend: laya # decision 后端的端点名，confidence 阈值需按后端单独校准
-        min_confidence: 0.5 # 低于此值不给结论
-        stale_after_seconds: 1800 # 超过此时长回落为 unknown
-        delta_threshold: 0.25 # 变化超过该值才推送
-        window_messages: 5 # 参与打分的最近消息条数
       push:
         min_interval_seconds: 5 # 同一字段的最小推送间隔
         typing_settle_seconds: 3 # 输入停顿时长，视为结束
-        mood_min_interval_seconds: 300
       panel:
-        show_mood: false # 情绪默认不进常驻面板（对等隐私，见 04 章 3.4）
         show_device: false
         aliya_can_hide: true # Aliya 可要求关闭任一字段
-        collapsed_fields: [mood, env.device]
+        collapsed_fields: [env.device]
       privacy:
         allow_timezone: true
         allow_device: true

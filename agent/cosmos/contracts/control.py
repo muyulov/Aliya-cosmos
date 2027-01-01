@@ -15,7 +15,7 @@ class CosmosCapabilities(BaseModel):
     api_version: str
     contract_version: str
     event_topics: list[str] = Field(default_factory=list)
-    #: "world" / "presence.mood" / "dispatch.auto" ...
+    #: "world" / "dispatch.auto" ...
     features: list[str] = Field(default_factory=list)
     #: max_parallel / max_content_chars / history_limit
     limits: dict[str, int] = Field(default_factory=dict)

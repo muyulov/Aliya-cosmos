@@ -142,13 +142,12 @@ CURIOSITY_WINDOW_SECONDS = 3600.0
 #: 校准报告回填的显著性下限：低于它会让几乎所有事件都触发推演
 MIN_CALIBRATED_SALIENCE = 0.2
 
-#: 证据权重的默认分配；mood 缺失时自然拉低置信度
+#: 证据权重的默认分配；某类信号缺失时自然拉低置信度
 EVIDENCE_WEIGHTS: dict[str, float] = {
     "time": 0.15,
     "presence": 0.30,
     "tasks": 0.20,
     "history": 0.20,
-    "mood": 0.15,
 }
 
 
@@ -234,7 +233,6 @@ class WorldBridgeService(Service):
         self._last_aliya_provider: Callable[[], datetime | None] | None = None
         self._history_provider: Callable[[], HistoryPattern] | None = None
         self._last_online: str = "unknown"
-        self._last_mood_valence: float | None = None
 
         self._last_run_perf: float | None = None
         self._last_salience: float | None = None
@@ -1083,14 +1081,12 @@ class WorldBridgeService(Service):
         presence = payload.presence
         online_known = presence is not None and presence.online_state != "unknown"
         tasks_known = bool(payload.tasks.running or payload.tasks.recent_outcomes)
-        mood = presence.mood_confidence if presence and presence.mood_confidence else 0.0
         return {
             "model": max(0.0, min(1.0, inference.confidence)),
             "time": 0.9 if payload.time.period != "unknown" else 0.3,
             "presence": 0.9 if online_known else 0.25,
             "tasks": 0.8 if tasks_known else 0.4,
             "history": min(1.0, days / 7) if days else 0.0,
-            "mood": max(0.0, min(1.0, mood)),
         }
 
     @staticmethod
@@ -1107,8 +1103,6 @@ class WorldBridgeService(Service):
                     scores.append(0.6)
                 elif presence.silence_minutes >= 30:
                     scores.append(0.45)
-            if presence.mood_valence is not None and abs(presence.mood_valence) >= 0.6:
-                scores.append(0.5)
         if payload.agents.abnormal:
             scores.append(0.7)
         if payload.tasks.running:
@@ -1767,9 +1761,6 @@ class WorldBridgeService(Service):
             is_typing=fields.typing.is_typing,
             typing_paused_seconds=fields.typing.typing_paused_seconds,
             messages_last_15m=fields.activity.messages_last_15m,
-            mood_valence=fields.mood.valence if fields.mood.source != "none" else None,
-            mood_energy=fields.mood.energy if fields.mood.source != "none" else None,
-            mood_confidence=fields.mood.confidence if fields.mood.source != "none" else None,
             awaiting_result=fields.task_context.awaiting_result,
             pending_count=fields.task_context.pending_count,
             device=fields.env.device,
@@ -2027,14 +2018,6 @@ class WorldBridgeService(Service):
         ):
             self._last_online = online
             _ = await self.on_event("presence", {"state": online, "entity": "online"})
-
-        valence = _payload_get(payload, "snapshot", "fields", "mood", "valence")
-        if "mood" in changed_fields and isinstance(valence, (int, float)):
-            current = float(valence)
-            previous = self._last_mood_valence
-            self._last_mood_valence = current
-            if previous is not None:
-                _ = await self.on_event("mood", {"delta": current - previous, "entity": "mood"})
 
     # ---------- 内部：轨迹 ----------
 

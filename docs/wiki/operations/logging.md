@@ -76,7 +76,5 @@ with log.context(会话="qq:123"):
 各层的具体日志字段见：
 
 - [LLM 层](../capabilities/llm.md)
-- [向量层](../capabilities/embedding.md)
-- [判断层](../capabilities/decision.md)
 - [Agent 工具层](../capabilities/tools.md)
 - [cosmos 各服务](../agents/cosmos/overview.md)

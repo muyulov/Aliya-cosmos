@@ -25,7 +25,6 @@ type TriggerKind = Literal[
     "silence",
     "manual",
     "user_message",
-    "mood",
     "link",
     "curiosity",
 ]
@@ -157,9 +156,6 @@ class WorldTriggerPolicy:
             return TriggerScore(mapping.get(state, 0.4), f"链路变为 {state}")
         if kind == "user_message":
             return TriggerScore(0.7, "用户发来消息")
-        if kind == "mood":
-            delta = _as_float(payload.get("delta"))
-            return TriggerScore(min(1.0, 0.6 + abs(delta)), f"情绪变化 {delta:.2f}")
         if kind == "tick":
             return TriggerScore(0.2, "定时对账")
         if kind == "curiosity":

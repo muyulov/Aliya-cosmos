@@ -56,9 +56,6 @@ class PresenceSignal(BaseModel):
     is_typing: bool = False
     typing_paused_seconds: int | None = None
     messages_last_15m: int = 0
-    mood_valence: float | None = None
-    mood_energy: float | None = None
-    mood_confidence: float | None = None
     awaiting_result: bool = False
     pending_count: int = 0
     device: str | None = None
@@ -364,7 +361,7 @@ class WorldInference(BaseModel):
     stale: bool = False
     #: 单调递增：并发推演靠它排序
     revision: int = Field(default=0, ge=0)
-    #: 置信度分解：time / presence / tasks / history / mood / model
+    #: 置信度分解：time / presence / tasks / history / model
     confidence_breakdown: dict[str, float] = Field(default_factory=dict)
     #: 本轮更新后的信念
     belief: BeliefState | None = None
@@ -431,7 +428,6 @@ class WorldInferenceEvent(BaseModel):
         "silence",
         "manual",
         "user_message",
-        "mood",
         "link",
         "curiosity",
     ] = "tick"

@@ -167,8 +167,6 @@ class ControlService(Service):
         features: list[str] = []
         if self._config.cosmos.world.enabled:
             features.append("world")
-        if self._config.cosmos.presence.mood.provider != "off":
-            features.append("presence.mood")
         if self._config.cosmos.dispatch.mode == "auto":
             features.append("dispatch.auto")
         return features

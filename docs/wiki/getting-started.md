@@ -9,7 +9,7 @@ uv sync
 # 启动基础服务（Ctrl-C 优雅关闭）
 uv run python -m core.main
 
-# 启动主 agent（core 4 个服务 + cosmos 12 个服务）
+# 启动主 agent（core 2 个服务 + cosmos 12 个服务）
 # 控制面令牌只从进程环境变量读（.env 不会注入 os.environ），服务端与客户端必须同一个值
 ALIYA_CONTROL_TOKEN=dev uv run python -m agent.cosmos.app
 
@@ -84,9 +84,7 @@ core/
   service/       业务层：服务基类、容器、注册表、具体服务实现
   logger/        日志层：颜文字、结构化上下文、单行/树形/JSON 格式化、sink 装配
   config/        配置层：YAML 骨架加载与占位符插值
-  embedding/     向量层：单条 / 批量文本向量化
   llm/           LLM 层：对话 / 结构化 / 工具调用 / 多模态
-  decision/      判断层：批量提问与 choice / score / noul 三原语
   agent/         Agent 工具层：工具声明与执行、Skill、MCP、系统提示拼装
 agent/
   cosmos/        主 agent：契约、12 个常驻服务、进程内总线、装配、进程入口与终端通道

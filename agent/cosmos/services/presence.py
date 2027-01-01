@@ -1,11 +1,10 @@
 """用户状态线索：采集、派生、去抖与隐私。
 
-六条硬约束（设计 04 章 1 节）：最小必要、可关闭、不猜、不编造情绪、永不回显、对等。
+五条硬约束（设计 04 章 1 节）：最小必要、可关闭、不猜、永不回显、对等。
 实现上的落点：
 
 - 每类字段独立开关；关闭时 `availability.reason="disabled_by_config"`。
 - `online` 只按时间差判定，`busy` 只认显式上报。
-- 情绪必须有证据与置信度；数值不进日志、不落盘。
 - `readable` 统一用「你」，按优先级表派生，超长截断而不是抛错。
 """
 
@@ -17,13 +16,10 @@ from collections.abc import Coroutine, Sequence
 from datetime import datetime, timedelta
 from typing import ClassVar, Literal, cast, override
 
-from pydantic import BaseModel, field_validator
-
 from agent.cosmos.contracts import (
     ActivityInfo,
     Availability,
     EnvInfo,
-    MoodInfo,
     OnlineInfo,
     PresenceChanged,
     PresenceField,
@@ -36,16 +32,13 @@ from agent.cosmos.contracts import (
 )
 from agent.cosmos.transport import BusService
 from core.config import AgentPresenceSettings, AgentSettings
-from core.decision.service import DecisionService
-from core.llm.service import LLMService
 from core.service import ClockService, Service
 
-#: 六个字段的固定顺序：availability 与事件里的 changed 都按它输出
+#: 五个字段的固定顺序：availability 与事件里的 changed 都按它输出
 FIELDS: tuple[PresenceField, ...] = (
     "online",
     "activity",
     "typing",
-    "mood",
     "task_context",
     "env",
 )
@@ -58,48 +51,10 @@ HINT_MAX = 30
 PUSH_INTERVALS: dict[str, float] = {
     "online": 30.0,
     "activity": 5.0,
-    "mood": 300.0,
     "task_context": 1.0,
     "env": 60.0,
     "device": 30.0,
 }
-
-#: 情绪打分的档位：decision 端点用
-MOOD_CRITERIA: tuple[str, ...] = ("很低", "偏低", "一般", "偏高", "很高")
-MOOD_INSTRUCTIONS = "判断这段话里说话人的情绪积极程度"
-
-#: LLM 打分提示词；json_object 模式要求提示词里出现 json 字样
-_MOOD_LLM_PROMPT = (
-    "判断下面这段话里说话人的情绪。只输出一个 json 对象，字段："
-    "valence（-1 到 1 的愉快程度）、energy（0 到 1 的精神程度）、"
-    "confidence（0 到 1 的把握）。不要解释，不要 Markdown。"
-)
-
-
-def _as_float(value: object) -> float:
-    """非数值一律当 0，避免模型给 null 或字符串时打断打分。"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0.0
-    return float(value)
-
-
-class _MoodDraft(BaseModel):
-    """LLM 打分的最小结构：越界数值夹到合法区间，不因为一次越界整批判失败。"""
-
-    valence: float = 0.0
-    energy: float = 0.0
-    confidence: float = 0.0
-
-    @field_validator("valence", mode="before")
-    @classmethod
-    def _clamp_valence(cls, value: object) -> float:
-        return max(-1.0, min(1.0, _as_float(value)))
-
-    @field_validator("energy", "confidence", mode="before")
-    @classmethod
-    def _clamp_unit(cls, value: object) -> float:
-        return max(0.0, min(1.0, _as_float(value)))
-
 
 def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit]
@@ -122,23 +77,17 @@ class PresenceService(Service):
     name: ClassVar[str] = "cosmos.presence"
     dependencies: ClassVar[tuple[type[Service], ...]] = (
         ClockService,
-        DecisionService,
-        LLMService,
         BusService,
     )
 
     def __init__(
         self,
         clock: ClockService,
-        decision: DecisionService,
-        llm: LLMService,
         bus: BusService,
         config: AgentSettings,
     ) -> None:
         super().__init__()
         self._clock: ClockService = clock
-        self._decision: DecisionService = decision
-        self._llm: LLMService = llm
         self._bus: BusService = bus
         self._config: AgentSettings = config
         self._presence: AgentPresenceSettings = config.cosmos.presence
@@ -152,9 +101,6 @@ class PresenceService(Service):
         self._typing: bool = False
         self._typing_started_at: datetime | None = None
         self._typing_paused_at: datetime | None = None
-        self._mood: MoodInfo = MoodInfo()
-        #: decision 端点未启用时回退 LLM，只告警一次，避免每条消息刷屏
-        self._mood_fallback_warned: bool = False
         self._awaiting_task_id: str | None = None
         self._awaiting_since: datetime | None = None
         self._pending_count: int = 0
@@ -257,83 +203,6 @@ class PresenceService(Service):
         self._pending_count = normalized
         self._mark_changed({"task_context"})
 
-    # ---------- 情绪 ----------
-
-    def set_explicit_mood(self, valence: float, energy: float) -> None:
-        """用户自己说了情绪：优先级最高。"""
-        candidate = MoodInfo(
-            valence=max(-1.0, min(1.0, valence)),
-            energy=max(0.0, min(1.0, energy)),
-            confidence=1.0,
-            source="explicit",
-            evidence_count=1,
-            updated_at=self._now(),
-        )
-        changed = self._mood_meaningfully_changed(candidate)
-        self._mood = candidate
-        if changed:
-            self._mark_changed({"mood"})
-
-    def _decision_available(self) -> bool:
-        """decision 端点没启用时回退 LLM；只告警一次，避免每条消息刷屏。"""
-        backend = self._presence.mood.backend
-        if self._decision.available(backend):
-            return True
-        if not self._mood_fallback_warned:
-            self._mood_fallback_warned = True
-            self.log.warning("情绪打分端点未启用，回退 LLM", 后端=backend)
-        return False
-
-    async def update_mood(self, messages: Sequence[str]) -> None:
-        """基于最近消息打分；失败只告警，不影响主链路，也不记日志正文。"""
-        if not messages or self._presence.mood.provider == "off":
-            return
-        text = "\n".join(messages)
-        # 配置写了 decision 但端点没启用时，不值得每次都撞一次 DecisionConfigError
-        provider: Literal["decision", "llm"] = (
-            "decision"
-            if self._presence.mood.provider == "decision" and self._decision_available()
-            else "llm"
-        )
-        try:
-            if provider == "decision":
-                answer = await self._decision.rate(
-                    text, MOOD_INSTRUCTIONS, MOOD_CRITERIA, backend=self._presence.mood.backend
-                )
-                candidate = MoodInfo(
-                    valence=max(-1.0, min(1.0, answer.score * 2 - 1)),
-                    energy=max(0.0, min(1.0, answer.score)),
-                    confidence=max(0.0, min(1.0, answer.confidence)),
-                    source="decision",
-                    evidence_count=len(messages),
-                    updated_at=self._now(),
-                )
-            else:
-                draft = await self._llm.chat_structured(
-                    [{"role": "user", "content": f"{_MOOD_LLM_PROMPT}\n\n{text}"}],
-                    _MoodDraft,
-                    max_tokens=120,
-                )
-                candidate = MoodInfo(
-                    valence=draft.valence,
-                    energy=draft.energy,
-                    confidence=draft.confidence,
-                    source="llm",
-                    evidence_count=len(messages),
-                    updated_at=self._now(),
-                )
-        except Exception as exc:
-            # 只记类型与消息，不记情绪数值与正文
-            self.log.warning("情绪打分失败，保留旧值", 错误类型=type(exc).__name__)
-            return
-
-        if candidate.confidence < self._presence.mood.min_confidence:
-            candidate = MoodInfo(source="none", updated_at=candidate.updated_at)
-        changed = self._mood_meaningfully_changed(candidate)
-        self._mood = candidate
-        if changed:
-            self._mark_changed({"mood"})
-
     # ---------- 快照 ----------
 
     def snapshot(self) -> PresenceSnapshot:
@@ -346,12 +215,11 @@ class PresenceService(Service):
             online=self._online(now),
             activity=self._activity(now),
             typing=self._typing_info(),
-            mood=self._mood_info(now),
             task_context=self._task_context(),
             env=self._env(now),
         )
         # 关闭的字段只保留 availability 标记，值本身也不交给消费方，
-        # 否则「关了情绪」仍能从快照里读到原始数值。
+        # 否则关掉的字段仍能从快照里读到原始值。
         switches = self._presence.fields
         if not switches.online:
             fields.online = OnlineInfo()
@@ -359,8 +227,6 @@ class PresenceService(Service):
             fields.activity = ActivityInfo()
         if not switches.typing:
             fields.typing = TypingInfo()
-        if not switches.mood:
-            fields.mood = MoodInfo()
         if not switches.task_context:
             fields.task_context = TaskContextInfo()
         if not switches.env:
@@ -463,31 +329,6 @@ class PresenceService(Service):
             typing_paused_seconds=paused,
         )
 
-    def _mood_meaningfully_changed(self, candidate: MoodInfo) -> bool:
-        """情绪变化超过阈值才推送；首次有结论或回落为 unknown 时仍推。"""
-        previous = self._mood
-        if previous.source == "none" and candidate.source == "none":
-            return False
-        if previous.source == "none" or candidate.source == "none":
-            return True
-        delta = max(
-            abs(candidate.valence - previous.valence),
-            abs(candidate.energy - previous.energy),
-        )
-        return delta >= self._presence.mood.delta_threshold
-
-    def _mood_info(self, now: datetime) -> MoodInfo:
-        if self._presence.mood.provider == "off":
-            return MoodInfo()
-        mood = self._mood
-        if mood.updated_at is not None:
-            age = (now - mood.updated_at).total_seconds()
-            if age > self._presence.mood.stale_after_seconds:
-                return MoodInfo()
-        if mood.confidence < self._presence.mood.min_confidence:
-            return MoodInfo(source="none", updated_at=mood.updated_at)
-        return mood
-
     def _task_context(self) -> TaskContextInfo:
         return TaskContextInfo(
             awaiting_result=self._awaiting_task_id is not None,
@@ -520,15 +361,12 @@ class PresenceService(Service):
             "online": switches.online,
             "activity": switches.activity,
             "typing": switches.typing,
-            "mood": switches.mood,
             "task_context": switches.task_context,
             "env": switches.env,
         }
         for field in FIELDS:
             if not mapping[field]:
                 result[field] = Availability(available=False, reason="disabled_by_config")
-            elif field == "mood" and fields.mood.source == "none":
-                result[field] = Availability(available=False, reason="no_evidence")
             else:
                 result[field] = Availability(available=True)
         return result
@@ -656,18 +494,14 @@ class PresenceService(Service):
         now = self._now()
         delays: list[float] = []
         for field in self._pending_fields:
-            interval = (
-                self._presence.push.mood_min_interval_seconds
-                if field == "mood"
-                else PUSH_INTERVALS.get(field, self._presence.push.min_interval_seconds)
-            )
+            interval = PUSH_INTERVALS.get(field, self._presence.push.min_interval_seconds)
             last = self._last_push_at.get(field)
             if last is None:
                 return 0.0
             delays.append(interval - (now - last).total_seconds())
         if not delays:
             return 0.0
-        # 取最早到期的那个字段，而不是等最晚的：否则 5 分钟的情绪窗口会拖住在线状态
+        # 取最早到期的那个字段，而不是等最晚的：慢字段不该拖住在线状态
         return min(delays)
 
     def _flush(self) -> None:
@@ -684,11 +518,7 @@ class PresenceService(Service):
                 # typing 的「结束」由 settle 窗口保证，窗口一到就必须推
                 ready.add(field)
                 continue
-            interval = (
-                self._presence.push.mood_min_interval_seconds
-                if field == "mood"
-                else PUSH_INTERVALS.get(field, self._presence.push.min_interval_seconds)
-            )
+            interval = PUSH_INTERVALS.get(field, self._presence.push.min_interval_seconds)
             last = self._last_push_at.get(field)
             if last is None or (now - last).total_seconds() >= interval:
                 ready.add(field)

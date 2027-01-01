@@ -44,18 +44,6 @@ clock:
   # 非法时区在配置加载期报错。
   tz: Asia/Shanghai
 
-# 文本向量化端点。与 llm 分开配：DeepSeek 没有 embedding 端点，两家通常不是同一个服务。
-# 没配 api_key 时只警告、健康检查 unhealthy，进程照常启动（不 fail fast）。
-embedding:
-  base_url: http://127.0.0.1:9080/v1 # OpenAI 兼容端点地址（写到 /v1 为止）
-  # 本地 llama.cpp 不校验鉴权，但服务层要求 api_key 非空才建内核，故用 local 占位。
-  api_key: ${EMBEDDING_API_KEY:local} # 非空占位；本地端点直接接受，接云服务时在 .env 里换成真实密钥
-  model: Qwen3-Embedding-4B-Q4_K_M # 向量化模型名
-  timeout: 60 # 单次请求超时（秒），必须为正数
-  retries: 2 # SDK 重试次数，>=0；0 关闭
-  batch_size: 10 # 单次请求最多几条文本（>=1）。阿里 v3 上限 10（v1/v2 为 25，OpenAI 为 2048），超了会 400
-  dimensions: null # null = 用模型原始维度（v3 默认 1024）；设为正整数则请求截断，端点做不到会报错
-
 # chat 与 vision 是两个端点，字段相同：可以指向同一个服务，也可以分开接不同供应商。
 # 走哪个端点由调用时显式传 endpoint="vision" 决定（不按 model 名自动路由）。
 # 两个端点都没配 api_key 时，服务只警告、健康检查 unhealthy，进程照常启动（不 fail fast）。
@@ -80,27 +68,6 @@ llm:
     structured_mode: json_object # 含义同 chat.structured_mode
     temperature: null # null = 用服务端默认
     max_tokens: null # null = 用服务端默认
-# 判断层：jev（云端）与 laya（本地 laya-serve）是两个端点，同一套 /systemone 协议。
-# base_url 只写到 /v1 为止，路径 /systemone 由代码补上，多写一段会 404。
-# 两个端点默认都关着：进程照常启动（不 fail fast），调用时才报未启用。
-decision:
-  jev:
-    enabled: false # true 才创建客户端；默认关闭时调用才报未启用
-    base_url: https://api.typesafe.ai/v1 # 官方云端端点（写到 /v1 为止）
-    api_key: ${TYPESAFE_API_KEY:} # 冒号后为空：.env 里没配时不发 Authorization 头
-    model: jev-latest # 必填；Jev 不接受空 model（空值会 422）
-    timeout: 60 # 单次请求超时（秒），必须为正数
-    retries: 2 # 429/502/503/504/529 的退避重试次数，>=0；0 关闭
-    max_connections: null # 连接池上限（正整数）；null = httpx2 默认（并发 predict_many 时压住连接数）
-  laya:
-    enabled: false # true 才创建客户端；默认关闭时调用才报未启用
-    base_url: http://127.0.0.1:8000/v1 # 本地 laya-serve，默认监听 0.0.0.0:8000（写到 /v1 为止）
-    api_key: ${LAYA_API_KEY:} # laya-serve 未设 LAYA_API_KEY 时留空即可（留空则不发 Authorization 头）
-    model: "" # 空 = 请求体不带 model 字段，交给 Laya Router 按语种自动选 checkpoint；Jev 不接受空值
-    timeout: 60 # 单次请求超时（秒），必须为正数
-    retries: 2 # 429/502/503/504/529 的退避重试次数，>=0；0 关闭
-    max_connections: null # 连接池上限（正整数）；null = httpx2 默认（并发 predict_many 时压住连接数）
-
 # ============================================================================
 # cosmos 主 agent（规范见 docs/wiki/agents/cosmos/overview.md）
 # 只放常改项，其余字段用 core/config/settings.py 里的默认值。
@@ -215,7 +182,6 @@ agent:
       idle_after_seconds: 300 # online → away 的空闲阈值（秒，>0）
       offline_after_seconds: 900 # away → offline 的空闲阈值（秒，>0，应大于 idle_after_seconds）
       panel:
-        show_mood: false # 情绪默认不进常驻面板（对等隐私）
         show_device: false # 设备信息默认不展示
         aliya_can_hide: true # Aliya 可要求关闭任一字段
     # ---------- 通信终端 ----------

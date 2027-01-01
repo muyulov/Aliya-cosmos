@@ -20,7 +20,6 @@ FEATURE_NAMES: tuple[str, ...] = (
     "kind_silence",
     "kind_link",
     "kind_user_message",
-    "kind_mood",
     "kind_tick",
     "kind_manual",
     "state_offline",
@@ -33,7 +32,6 @@ FEATURE_NAMES: tuple[str, ...] = (
     "status_ok",
     "status_cancelled",
     "minutes",
-    "delta",
     #: 好奇心触发由运行时不确定性驱动；追加在末尾，旧权重缺这一列按 0 处理
     "kind_curiosity",
 )
@@ -61,8 +59,6 @@ def event_features(kind: str, payload: dict[str, object] | None = None) -> dict[
         features[status_key] = 1.0
     # 静默分钟用 6 小时做归一化：超过这个尺度都视为「很久」，避免大数压过其他特征。
     features["minutes"] = min(1.0, max(0.0, _as_float(data.get("minutes")) / 360.0))
-    # 情绪变化只取绝对值：0.8 与 -0.8 都值得推，方向交给推理侧判断。
-    features["delta"] = min(1.0, abs(_as_float(data.get("delta"))))
     return features
 
 

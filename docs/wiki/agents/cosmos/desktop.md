@@ -191,7 +191,7 @@ type ReadableTone = Literal["calm", "busy", "strained", "alarming", "muted"]
 | 建议是参考不是指令 | `hint` 写「可取消后重新提交」，不写「立即取消」 |
 | 不使用情绪词描述 agent | 不写「Edit agent 很沮丧」——agent 没有情绪，只有状态 |
 
-最后一条尤其重要：**可解读 ≠ 拟人化**。心率之所以能反映情绪，是因为有生理学依据；agent 的状态只能反映执行情况，不能编造心理活动。真正需要情绪的是用户状态线索（见 [presence.md](presence.md)），那里的情绪信号必须有真实证据来源，而且默认不摆在面板上。
+最后一条尤其重要：**可解读 ≠ 拟人化**。心率之所以能反映情绪，是因为有生理学依据；agent 的状态只能反映执行情况，不能编造心理活动。用户状态线索（见 [presence.md](presence.md)）只保留通信中可见的线索，同样不推断心理活动。
 
 ### 4.3 示例
 
@@ -302,7 +302,7 @@ class DesktopLayoutPatch(BaseModel):
 | --- | --- | --- |
 | 谁看 | Aliya | Aliya |
 | 看什么 | 子 agent 的运行状态 | 用户的状态与活跃度 |
-| 原始数据 | 进度、耗时、心跳、错误 | 在线、活跃度、输入、情绪、环境 |
+| 原始数据 | 进度、耗时、心跳、错误 | 在线、活跃度、输入、环境 |
 | 可解读产物 | `ReadableState` | `ReadablePresence` |
 | 变化推送 | `agent.state.changed` | `presence.changed` |
 | 用途 | 决定用哪个 agent、要不要干预 | 决定何时说话、要不要等待 |
@@ -314,7 +314,6 @@ class DesktopLayoutPatch(BaseModel):
 | | agent 桌面 | 用户状态 |
 | --- | --- | --- |
 | 粒度 | 可以细到进度、心跳、错误类型 | 只到「在不在、忙不忙、适不适合说话」 |
-| 情绪 | 没有情绪，也不拟人化 | 有，但默认不进常驻项，需有文本证据 |
 | 关闭权 | Aliya 可折叠、排序 | Aliya 可要求关闭任一字段，用户可整体关闭采集 |
 
 详细规范见 [presence.md](presence.md)。
