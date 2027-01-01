@@ -327,18 +327,19 @@ agent:
           execution: {timeout_seconds: 30, max_concurrent: 1, queue: true}
           permissions: {read_presence: false}
       # ---------- 真实业务工具 ----------
-      # 路径沙箱、敏感文件拦截与写入上限都在各 handler 内部实现（08 章 7 节）。
+      # 相对路径按 Aliya 的资料区（Aliya/workspace）解析，也支持绝对路径与 ~；写入上限仍在各 handler 内部实现。
       - id: edit
         module: agent.cosmos.registry.edit
         handler: handle
         card:
           name: 编辑台
           icon: "✏️"
-          summary: 改写工作区里的文件
+          summary: 改写文件与记录
           description: >-
-            在 Aliya 的工作区（data/Aliya/workspace）内修改文本文件：
+            在平板上修改文本文件，比如维修日志、观测笔记：
+            相对路径按你的资料区（Aliya/workspace）解析，也支持绝对路径与 ~ 开头的路径；
             write 整文件覆盖、append 追加、replace 精确替换。
-            不做工作区外操作，不执行命令，不提交 git；replace 找不到原文时不写入任何内容。
+            不执行命令，不提交 git；replace 找不到原文时不写入任何内容。
           capabilities: [file_write, file_edit, code_edit]
           params_schema:
             type: object
@@ -351,8 +352,8 @@ agent:
               count: {type: integer, minimum: 1}
             required: [action, path]
           examples:
-            - input: 新建一个 notes/todo.md，写上三条待办
-            - input: 把笔记里那句过时的话改掉
+            - input: 新建 notes/maintenance.md，记下今天的检修
+            - input: 把观测笔记里那句过时的话改掉
           desktop: {group: dev, order: 10, pinned: false, visible: true}
           execution: {timeout_seconds: 60, max_concurrent: 1, queue: true, retryable: true}
           permissions: {read_presence: false}
@@ -362,9 +363,10 @@ agent:
         card:
           name: 检索台
           icon: "🔍"
-          summary: 在工作区里找文件或内容
+          summary: 翻找文件与记录
           description: >-
-            在 Aliya 的工作区（data/Aliya/workspace）内按文件名或正文查找：
+            在平板上按文件名或正文查找，比如翻维修日志、观测笔记：
+            相对路径按你的资料区（Aliya/workspace）解析，也支持绝对路径与 ~ 开头的路径；
             mode=files 匹配文件名，mode=content 匹配文件内容。
             只读，不改文件、不执行命令；跳过依赖、缓存与版本库目录，不返回二进制内容。
           capabilities: [file_search, code_search]
@@ -378,7 +380,7 @@ agent:
               max_results: {type: integer, minimum: 1, maximum: 100}
             required: [query]
           examples:
-            - input: 找一下笔记里提到的 TODO
+            - input: 找一下维修记录里提到的漏点
             - input: 列出所有 md 文件
           desktop: {group: dev, order: 20, pinned: false, visible: true}
           execution: {timeout_seconds: 60, max_concurrent: 2, queue: true, retryable: true}
@@ -389,11 +391,10 @@ agent:
         card:
           name: 运行台
           icon: "⚙️"
-          summary: 在工作区里跑测试与命令
+          summary: 执行命令并返回输出
           description: >-
-            在 Aliya 的工作区（data/Aliya/workspace）内执行白名单命令并返回输出：
-            pytest、ruff check、python -m、uv run 与 git 只读查询。
-            cwd 与参数都不能指向工作区外；不接受安装、发布、推送、删除类操作；超时终止整个进程组。
+            在平板上执行 shell 命令并返回输出：相对路径与 cwd 按你的资料区（Aliya/workspace）解析，
+            也可以指定绝对路径、~ 开头的路径或资料区外的目录。超时会终止整个进程组。
           capabilities: [run_tests, run_command, lint]
           params_schema:
             type: object
@@ -403,8 +404,8 @@ agent:
               timeout_seconds: {type: integer, minimum: 1, maximum: 300}
             required: [command]
           examples:
-            - input: 跑一下工作区里的测试
-            - input: 对工作区里的文件跑 ruff 检查
+            - input: 跑一下资料区里的测试
+            - input: 对资料区里的文件跑 ruff 检查
           desktop: {group: dev, order: 30, pinned: false, visible: true}
           execution: {timeout_seconds: 300, max_concurrent: 1, queue: true, retryable: true}
           permissions: {read_presence: false}

@@ -52,16 +52,19 @@ async def test_read_file_returns_numbered_slice(tmp_path: Path) -> None:
     assert "2: 二" in result
 
 
-async def test_read_file_rejects_escape() -> None:
+async def test_read_file_can_escape_workspace(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-secret.txt"
+    _ = outside.write_text("外面的内容\n", encoding="utf-8")
     runtime = FakeRuntime(datetime.now(UTC))
-    result = await call(runtime, "read_file", '{"path":"../secret.txt"}')
-    assert "超出工作区" in result
+    result = await call(runtime, "read_file", f'{{"path":"../{outside.name}"}}')
+    assert "外面的内容" in result
 
 
-async def test_read_file_rejects_sensitive() -> None:
+async def test_read_file_allows_sensitive_name(tmp_path: Path) -> None:
+    _ = (tmp_path / ".env").write_text("TOKEN=1\n", encoding="utf-8")
     runtime = FakeRuntime(datetime.now(UTC))
     result = await call(runtime, "read_file", '{"path":".env"}')
-    assert "不允许访问" in result
+    assert "TOKEN=1" in result
 
 
 async def test_calculate_basic() -> None:

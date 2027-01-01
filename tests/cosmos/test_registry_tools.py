@@ -1,6 +1,6 @@
 """内置业务工具：编辑台、检索台、运行台、联网台。
 
-所有用例把工作目录切到 tmp_path，确保沙箱判断与真实仓库无关。
+所有用例把工作目录切到 tmp_path，避免读写真实仓库。
 """
 
 from __future__ import annotations
@@ -95,26 +95,33 @@ async def test_edit_replace_misses_original() -> None:
     assert result.error.code == "not_found"
 
 
-async def test_edit_rejects_path_escape() -> None:
+async def test_edit_allows_path_outside_workspace(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
     result = await edit.handle(
-        make_request("edit", action="write", path="../outside.txt", content="x"),
+        make_request("edit", action="write", path=str(outside), content="x"),
         ctx(),
     )
-    assert result.status == "failed"
-    assert result.error is not None
-    assert result.error.code == "invalid_params"
-    assert "超出工作区" in result.error.message
+    assert result.status == "ok"
+    assert outside.read_text(encoding="utf-8") == "x"
 
 
-async def test_edit_rejects_sensitive_path() -> None:
+async def test_edit_allows_relative_escape(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-relative.txt"
+    result = await edit.handle(
+        make_request("edit", action="write", path=f"../{outside.name}", content="y"),
+        ctx(),
+    )
+    assert result.status == "ok"
+    assert outside.read_text(encoding="utf-8") == "y"
+
+
+async def test_edit_allows_sensitive_path(tmp_path: Path) -> None:
     result = await edit.handle(
         make_request("edit", action="write", path=".env", content="TOKEN=1"),
         ctx(),
     )
-    assert result.status == "failed"
-    assert result.error is not None
-    assert result.error.code == "invalid_params"
-    assert "不允许访问" in result.error.message
+    assert result.status == "ok"
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "TOKEN=1"
 
 
 async def test_edit_rejects_non_string_content(tmp_path: Path) -> None:
@@ -198,13 +205,15 @@ async def test_search_finds_file_names(tmp_path: Path) -> None:
     assert "test_one.py" in result.content
 
 
-async def test_search_rejects_outside_path() -> None:
+async def test_search_allows_outside_path(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    _ = (outside / "needle.txt").write_text("needle", encoding="utf-8")
     result = await search.handle(
-        make_request("search", query="x", path="../"), ctx()
+        make_request("search", query="needle", path=str(outside)), ctx()
     )
-    assert result.status == "failed"
-    assert result.error is not None
-    assert result.error.code == "invalid_params"
+    assert result.status == "ok"
+    assert "needle.txt" in (result.content or "")
 
 
 async def test_search_keeps_long_line_whole(tmp_path: Path) -> None:
@@ -229,20 +238,20 @@ async def test_search_stops_at_result_limit(tmp_path: Path) -> None:
     assert len(result.content.splitlines()) == 3
 
 
-async def test_search_skips_sensitive_dir(tmp_path: Path) -> None:
+async def test_search_includes_sensitive_dir(tmp_path: Path) -> None:
     hidden = tmp_path / "data" / "state"
     hidden.mkdir(parents=True)
     _ = hidden.joinpath("secret.txt").write_text("needle", encoding="utf-8")
 
     result = await search.handle(make_request("search", query="needle"), ctx())
     assert result.status == "ok"
-    assert "secret.txt" not in (result.content or "")
+    assert "secret.txt" in (result.content or "")
 
 
 # ---------- 运行台 ----------
 
 
-async def test_run_executes_allowed_command() -> None:
+async def test_run_executes_command() -> None:
     result = await run.handle(make_request("run", command="pwd"), ctx())
     assert result.status == "ok"
     assert result.content is not None
@@ -255,82 +264,43 @@ async def test_run_defaults_to_aliya_workspace() -> None:
     assert workspace_module.aliya_workspace_root().as_posix() in result.content
 
 
-async def test_run_rejects_cwd_outside_workspace() -> None:
-    result = await run.handle(make_request("run", command="pwd", cwd="../"), ctx())
-    assert result.status == "failed"
-    assert result.error is not None
-    assert "超出工作区" in result.error.message
+async def test_run_allows_cwd_outside_workspace(tmp_path: Path) -> None:
+    outside = tmp_path.parent.resolve()
+    result = await run.handle(
+        make_request("run", command="pwd", cwd=str(outside)), ctx()
+    )
+    assert result.status == "ok"
+    assert result.content is not None
+    assert outside.as_posix() in result.content
 
 
-async def test_run_rejects_unlisted_command() -> None:
-    result = await run.handle(make_request("run", command="rm -rf ."), ctx())
-    assert result.status == "failed"
-    assert result.error is not None
-    assert result.error.code == "invalid_params"
+async def test_run_executes_arbitrary_command() -> None:
+    result = await run.handle(make_request("run", command="echo hello"), ctx())
+    assert result.status == "ok"
+    assert result.content is not None
+    assert "hello" in result.content
 
 
-async def test_run_rejects_dangerous_git() -> None:
-    result = await run.handle(make_request("run", command="git push origin main"), ctx())
-    assert result.status == "failed"
-    assert result.error is not None
-    assert result.error.code == "invalid_params"
+async def test_run_supports_shell_pipeline() -> None:
+    result = await run.handle(make_request("run", command="echo hello | tr a-z A-Z"), ctx())
+    assert result.status == "ok"
+    assert result.content is not None
+    assert "HELLO" in result.content
 
 
-async def test_run_rejects_outside_path_argument() -> None:
-    result = await run.handle(make_request("run", command="pytest /etc/passwd"), ctx())
-    assert result.status == "failed"
-    assert result.error is not None
-    assert "工作区外" in result.error.message
+async def test_run_allows_outside_path_argument(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-arg.txt"
+    result = await run.handle(make_request("run", command=f"echo {outside}"), ctx())
+    assert result.status == "ok"
+    assert result.content is not None
+    assert outside.name in result.content
 
 
-async def test_run_rejects_parent_path_argument() -> None:
-    result = await run.handle(make_request("run", command="ruff check ../other"), ctx())
-    assert result.status == "failed"
-    assert result.error is not None
-    assert "工作区外" in result.error.message
-
-
-async def test_run_rejects_command_with_path() -> None:
-    result = await run.handle(make_request("run", command="/tmp/git status"), ctx())
-    assert result.status == "failed"
-    assert result.error is not None
-    assert "不能带路径" in result.error.message
-
-
-async def test_run_rejects_git_write_subcommand() -> None:
-    result = await run.handle(make_request("run", command="git commit -m msg"), ctx())
-    assert result.status == "failed"
-    assert result.error is not None
-    assert result.error.code == "invalid_params"
-
-
-def test_validate_allows_uv_run_pytest() -> None:
-    assert run.validate_command(["uv", "run", "pytest", "-q"]) is None
-
-
-def test_validate_allows_ruff_check() -> None:
-    assert run.validate_command(["ruff", "check", "core"]) is None
-
-
-def test_validate_rejects_ruff_format() -> None:
-    assert run.validate_command(["ruff", "format", "core"]) is not None
-
-
-def test_validate_rejects_python_script() -> None:
-    assert run.validate_command(["python", "script.py"]) is not None
-
-
-def test_validate_rejects_uv_arbitrary_command() -> None:
-    assert run.validate_command(["uv", "run", "bash", "x.sh"]) is not None
-
-
-def test_validate_rejects_option_with_outside_value() -> None:
-    assert run.validate_command(["pytest", "--basetemp=/tmp/x"]) is not None
-    assert run.validate_command(["git", "log", "--output=/tmp/x"]) is not None
-
-
-def test_validate_rejects_fix_option() -> None:
-    assert run.validate_command(["ruff", "check", "--fix"]) is not None
+async def test_run_allows_command_with_path() -> None:
+    result = await run.handle(make_request("run", command="/bin/echo hi"), ctx())
+    assert result.status == "ok"
+    assert result.content is not None
+    assert "hi" in result.content
 
 
 async def test_run_output_keeps_head_and_tail() -> None:

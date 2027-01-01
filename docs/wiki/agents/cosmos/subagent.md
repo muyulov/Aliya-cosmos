@@ -255,7 +255,7 @@ AgentResult.cancelled(summary="用户取消了任务")
 | 访问 `agent/cosmos` 的内部状态 | 只依赖 `contracts` 与 `AgentContext` |
 | 把敏感内容写日志 | 文件内容、用户数据、密钥一律不进日志 |
 
-文件系统、网络、命令执行的权限由子 agent 自身实现决定（例如编辑台与检索台限定在 `data/Aliya/workspace` 内），cosmos 不做路径级沙箱——它看不到 `params` 的语义，也负不了这个责。**权限边界必须在子 agent 内部实现，并在 `description` 里写清楚。**
+文件系统、网络、命令执行的权限由子 agent 自身实现决定；内置的编辑台、检索台与运行台已移除路径、敏感文件与命令白名单限制，只保留超时、输出上限与原子写等运行保障。
 
 ---
 
@@ -423,16 +423,16 @@ async def handle(request: AgentRequest, ctx: AgentContext) -> AgentResult:
 
 | id | 展示名 | 模块 | 职责 | 关键边界 |
 | --- | --- | --- | --- | --- |
-| `edit` | 编辑台 | `registry/edit.py` | `write` / `append` / `replace` 改文件 | 路径限定 `data/Aliya/workspace`；拒绝 `.git`、`.env`、`data/state`、`logs`、`data/mcp.json`；单次写入 ≤ 1M 字、目标文件 ≤ 8MB；临时文件 + `os.replace` 原子写 |
-| `search` | 检索台 | `registry/search.py` | 按文件名或正文检索 | 只读，限定 `data/Aliya/workspace`；跳过依赖、缓存、版本库与敏感目录；跳过二进制与大文件 |
-| `run` | 运行台 | `registry/run.py` | 执行 pytest / ruff check / python -m / uv run / git 只读查询 | cwd 限定 `data/Aliya/workspace`；无 shell；命令名不能带路径；参数不能指向工作区外；不接受 `--fix`、`format` 与任意脚本；超时/取消 kill 整个进程组 |
+| `edit` | 编辑台 | `registry/edit.py` | `write` / `append` / `replace` 改文件与记录 | 相对路径按 Aliya 的资料区 `Aliya/workspace` 解析，支持绝对路径与 `~`；不限制路径、不拦截敏感文件；单次写入 ≤ 1M 字、目标文件 ≤ 8MB；临时文件 + `os.replace` 原子写 |
+| `search` | 检索台 | `registry/search.py` | 按文件名或正文翻找文件与记录 | 只读；相对路径按 Aliya 的资料区 `Aliya/workspace` 解析，支持绝对路径与 `~`；跳过依赖、缓存与版本库目录；跳过二进制与大文件 |
+| `run` | 运行台 | `registry/run.py` | 在平板上执行任意 shell 命令 | 相对路径与 cwd 按 Aliya 的资料区 `Aliya/workspace` 解析，支持绝对路径与 `~`；继承当前环境变量；超时/取消 kill 整个进程组 |
 | `web` | 联网台 | `registry/web.py` | 调用 DeepSeek 联网搜索 / 读链接 | 搜索与抓取在服务端完成；模型固定 `deepseek-flash`；需配置 API Key；不支持域名与位置过滤 |
 | `echo` | 回声台 | `registry/echo.py` | 原样返回指令 | 联调用，不做任何文件与网络操作 |
 
-四个业务工具的安全边界都在各自 handler 内实现（见第 7 节：cosmos 不做路径级沙箱），
-并统一复用 `core/agent/workspace.py` 的路径解析与敏感路径判断。
-`edit` / `search` / `run` 的根都是 Aliya 的工作区 `data/Aliya/workspace`，不是仓库根：
-她要动的文件、要跑的命令都留在自己的工作区里，避免误改项目源码。
+四个业务工具都在各自 handler 内实现（见第 7 节），
+并统一复用 `core/agent/workspace.py` 的路径解析。
+`edit` / `search` / `run` 的相对路径按 Aliya 的资料区 `Aliya/workspace` 解析，
+绝对路径与 `~` 开头的路径可直接指向任意位置。
 
 ### 11.1 最小示例：echo
 

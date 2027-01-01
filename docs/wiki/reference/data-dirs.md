@@ -1,6 +1,6 @@
 # 数据目录
 
-`data/` 下同时存放配置骨架与运行时产物。区分原则：**配置可提交，运行时数据不入库**。
+`data/` 下存放配置骨架与运行时产物，文件与命令工具的默认工作区在仓库根目录的 `Aliya/workspace/`。区分原则：**配置可提交，运行时数据不入库**。
 
 | 路径 | 内容 | 是否入库 |
 | --- | --- | --- |
@@ -11,7 +11,8 @@
 | `data/skills/<name>/SKILL.md` | 技能目录 | 是 |
 | `data/world/ship.json` | 船图：舱室、相邻、步行秒数、信号等级 | 是 |
 | `data/state/` | cosmos 本地运行时状态 | 否（仅放行 `README.md`） |
-| `data/Aliya/` | Aliya 的记忆、生活状态与工具区 | 否 |
+| `data/Aliya/` | Aliya 的记忆与生活状态 | 否 |
+| `Aliya/workspace/` | Aliya 的资料区，文件与命令工具的默认工作区 | 否 |
 
 ## 配置
 
@@ -57,13 +58,17 @@ description: 处理 PDF 文件：抽取文本、合并拆分、填表单
 
 ## Aliya 数据根
 
-`data/Aliya/` 是 Aliya 的数据根：记忆文件、生活状态与工具区，运行时产物，不入库。
+`data/Aliya/` 是 Aliya 的数据根：记忆文件与生活状态，运行时产物，不入库。
 
-- `data/Aliya/workspace/` 是文件与命令工具区（不存在时自动创建）。
-- 文件与命令类工具（`read_file` 与子 agent 的 `edit` / `search` / `run`）的根都是这里，她要动的东西不会落到项目源码上。
 - `activity.json` 是当前生活状态：所在舱室、当前活动、移动进度、精力与最近一次反思日期。
 - `activity.jsonl` 是已完成活动的流水，按时间追加。
-- 这两个文件属于隐私边界，不通过 `read_file`、`see_desktop` 或任何 RPC 暴露给对端；沙箱根只到 `workspace/`。
+- 这两个文件不通过 `see_desktop` 或任何 RPC 暴露给对端；文件工具不再限制路径，可用绝对路径或 `~` 路径读取。
+
+## Aliya 工作区
+
+`Aliya/workspace/` 是 Aliya 的资料区，也是文件与命令工具的默认工作区（不存在时自动创建），运行时产物，不入库。
+
+- 文件与命令类工具（`read_file` 与子 agent 的 `edit` / `search` / `run`）的相对路径按这里解析；也支持绝对路径与 `~` 访问其它位置。
 
 ## MCP 清单
 

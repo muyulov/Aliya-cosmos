@@ -132,11 +132,12 @@ agent:
         card:
           name: 编辑台          # 展示名用她的语言；工程名只留在 id 与文档正文里
           icon: "✏️"
-          summary: 改写工作区里的文件
+          summary: 改写文件与记录
           description: >-
-            在 Aliya 的工作区（data/Aliya/workspace）内修改文本文件：
+            在平板上修改文本文件，比如维修日志、观测笔记：
+            相对路径按你的资料区（Aliya/workspace）解析，也支持绝对路径与 ~ 开头的路径；
             write 整文件覆盖、append 追加、replace 精确替换。
-            不做工作区外操作，不执行命令，不提交 git。
+            不执行命令，不提交 git。
           capabilities: [file_write, file_edit, code_edit]
           params_schema:
             type: object
@@ -149,7 +150,7 @@ agent:
               count: {type: integer, minimum: 1}
             required: [action, path]
           examples:
-            - input: "新建 notes/todo.md，写上三条待办"
+            - input: "新建 notes/maintenance.md，记下今天的检修"
           desktop: {group: dev, order: 10}
           execution: {timeout_seconds: 60, max_concurrent: 1, queue: true, retryable: true}
           permissions: {read_presence: false}
@@ -165,8 +166,8 @@ registry.register(
         id="edit",
         name="编辑台",
         icon="✏️",
-        summary="改写工作区里的文件",
-        description="在 Aliya 的工作区（data/Aliya/workspace）内修改文本文件，不做工作区外操作。",
+        summary="改写文件与记录",
+        description="在平板上修改文本文件，相对路径按你的资料区（Aliya/workspace）解析，也支持绝对路径与 ~。",
         capabilities=["file_write", "file_edit"],
         params_schema={
             "type": "object",

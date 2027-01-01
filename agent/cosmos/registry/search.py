@@ -1,5 +1,6 @@
-"""检索台：在工作区内按文件名或内容查找，只读、不修改任何文件。
+"""检索台：按文件名或内容查找，只读、不修改任何文件。
 
+相对路径按 Aliya 工作区解析，也支持绝对路径与 ~ 开头的路径；
 跳过版本库、依赖与缓存目录；单文件超过大小上限时跳过，避免把大文件读进内存。
 """
 
@@ -20,10 +21,9 @@ from agent.cosmos.contracts import (
     ExecutionPolicy,
 )
 from core.agent.workspace import (
-    WorkspacePathError,
+    PathError,
     aliya_workspace_root,
-    is_sensitive,
-    resolve_in_workspace,
+    resolve_path,
 )
 
 #: 遍历时按目录名跳过
@@ -51,9 +51,10 @@ CARD = AgentCard(
     id="search",
     name="检索台",
     icon="🔍",
-    summary="在工作区里找文件或内容",
+    summary="翻找文件与记录",
     description=(
-        "在 Aliya 的工作区（data/Aliya/workspace）内按文件名或正文查找："
+        "在平板上按文件名或正文查找，比如翻维修日志、观测笔记："
+        "相对路径按你的资料区（Aliya/workspace）解析，也支持绝对路径与 ~ 开头的路径；"
         "mode=files 匹配文件名，mode=content 匹配文件内容。"
         "只读，不改文件、不执行命令；跳过依赖、缓存与版本库目录，不返回二进制内容。"
     ),
@@ -67,14 +68,17 @@ CARD = AgentCard(
                 "enum": ["content", "files"],
                 "description": "content 找正文，files 找文件名",
             },
-            "path": {"type": "string", "description": "从哪个子目录开始，默认工作区根"},
+            "path": {
+                "type": "string",
+                "description": "从哪个目录开始；相对路径按资料区解析，默认资料区根",
+            },
             "glob": {"type": "string", "description": "只查匹配的文件，如 *.py"},
             "max_results": {"type": "integer", "minimum": 1, "maximum": 100},
         },
         "required": ["query"],
     },
     examples=[
-        AgentExample(input="找一下笔记里提到的 TODO"),
+        AgentExample(input="找一下维修记录里提到的漏点"),
         AgentExample(input="列出所有 md 文件"),
     ],
     desktop=DesktopMeta(group="dev", order=20),
@@ -97,9 +101,9 @@ async def handle(request: AgentRequest, ctx: AgentContext) -> AgentResult:
         return _failed(request, f"未知 mode：{mode}", "只能用 content 或 files")
     base = aliya_workspace_root()
     try:
-        root = resolve_in_workspace(raw_path, root=base)
-    except WorkspacePathError as exc:
-        return _failed(request, str(exc), "只能查你工作区里的目录")
+        root = resolve_path(raw_path, root=base)
+    except PathError as exc:
+        return _failed(request, str(exc), "检查路径是否正确")
     if not root.exists():
         return _failed(request, f"路径不存在：{raw_path}", "目录可能被移动了")
     if not root.is_dir():
@@ -109,7 +113,7 @@ async def handle(request: AgentRequest, ctx: AgentContext) -> AgentResult:
         return AgentResult.cancelled(request_id=request.request_id)
     await ctx.report(progress=40, step="查找中")
 
-    hits = await asyncio.to_thread(_scan, root, base, query, mode, pattern, limit)
+    hits = await asyncio.to_thread(_scan, root, query, mode, pattern, limit)
 
     await ctx.report(progress=90, step="整理结果")
     if not hits:
@@ -128,7 +132,6 @@ async def handle(request: AgentRequest, ctx: AgentContext) -> AgentResult:
 
 def _scan(
     root: Path,
-    base: Path,
     query: str,
     mode: str,
     pattern: str | None,
@@ -136,8 +139,7 @@ def _scan(
 ) -> list[str]:
     """同步遍历：先按目录剪枝，再按 glob 与内容匹配。
 
-    `root` 是本次搜索起点，`base` 是工作区根：敏感判断必须相对工作区根，
-    否则从子目录起搜时，`.env` 这类规则会被当成普通文件名。
+    `root` 是本次搜索起点。
     """
     needle = query.lower()
     hits: list[str] = []
@@ -148,7 +150,6 @@ def _scan(
             for name in dirs
             if name not in SKIP_DIR_NAMES
             and _relative(Path(current) / name, root).casefold() not in SKIP_RELATIVE
-            and not is_sensitive(Path(current) / name, root=base)
         ]
         for name in files:
             if pattern and not fnmatch.fnmatch(name, pattern):
@@ -156,13 +157,9 @@ def _scan(
             if mode == "files":
                 if needle in name.lower():
                     path = Path(current) / name
-                    if is_sensitive(path, root=base):
-                        continue
                     hits.append(f"{_relative(path, root)}")
             else:
                 path = Path(current) / name
-                if is_sensitive(path, root=base):
-                    continue
                 remaining = limit - len(hits)
                 if remaining <= 0:
                     return hits[:limit]

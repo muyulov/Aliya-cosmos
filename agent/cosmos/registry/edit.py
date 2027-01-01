@@ -1,8 +1,7 @@
-"""编辑台：在工作区内新建、追加、精确替换文本文件。
+"""编辑台：新建、追加、精确替换文本文件。
 
-安全边界在本模块内实现（08 章 7 节）：
-- 路径限制在 Aliya 工作区（`data/Aliya/workspace`）内，`..` 与软链接逃逸都会被拒绝；
-- 敏感路径（`.git`、`.env`、`data/state` 等）不读写；
+- 相对路径按 Aliya 工作区（`Aliya/workspace`）解析，也支持绝对路径与 `~` 开头的路径；
+- 不限制在工作区内，也不拦截敏感路径；
 - 单次写入上限，超限返回 `invalid_params` 而不是截断后落盘。
 """
 
@@ -25,10 +24,9 @@ from agent.cosmos.contracts import (
     ExecutionPolicy,
 )
 from core.agent.workspace import (
-    WorkspacePathError,
+    PathError,
     aliya_workspace_root,
-    is_sensitive,
-    resolve_in_workspace,
+    resolve_path,
 )
 
 #: 单次写入上限（字符）；再大应改用检索台分批处理
@@ -40,11 +38,12 @@ CARD = AgentCard(
     id="edit",
     name="编辑台",
     icon="✏️",
-    summary="改写工作区里的文件",
+    summary="改写文件与记录",
     description=(
-        "在 Aliya 的工作区（data/Aliya/workspace）内修改文本文件："
+        "在平板上修改文本文件，比如维修日志、观测笔记："
+        "相对路径按你的资料区（Aliya/workspace）解析，也支持绝对路径与 ~ 开头的路径；"
         "write 整文件覆盖、append 追加、replace 精确替换。"
-        "不做工作区外操作，不执行命令，不提交 git；replace 找不到原文时不写入任何内容。"
+        "不执行命令，不提交 git；replace 找不到原文时不写入任何内容。"
     ),
     capabilities=["file_write", "file_edit", "code_edit"],
     params_schema={
@@ -55,7 +54,10 @@ CARD = AgentCard(
                 "enum": ["write", "append", "replace"],
                 "description": "write 覆盖、append 追加、replace 精确替换",
             },
-            "path": {"type": "string", "description": "相对工作区的路径"},
+            "path": {
+                "type": "string",
+                "description": "文件路径；相对路径按资料区解析，可给绝对路径或 ~ 开头的路径",
+            },
             "content": {"type": "string", "description": "write/append 要写入的正文"},
             "old": {"type": "string", "description": "replace 要被替换的原文"},
             "new": {"type": "string", "description": "replace 替换后的文本，缺省为空串"},
@@ -64,8 +66,8 @@ CARD = AgentCard(
         "required": ["action", "path"],
     },
     examples=[
-        AgentExample(input="新建一个 notes/todo.md，写上三条待办"),
-        AgentExample(input="把笔记里那句过时的话改掉"),
+        AgentExample(input="新建 notes/maintenance.md，记下今天的检修"),
+        AgentExample(input="把观测笔记里那句过时的话改掉"),
     ],
     desktop=DesktopMeta(group="dev", order=10),
     execution=ExecutionPolicy(
@@ -111,9 +113,9 @@ async def handle(request: AgentRequest, ctx: AgentContext) -> AgentResult:
 
     root = aliya_workspace_root()
     try:
-        target = resolve_in_workspace(raw_path, root=root)
-    except WorkspacePathError as exc:
-        return _failed(request, str(exc), "只能改你工作区里的文件")
+        target = resolve_path(raw_path, root=root)
+    except PathError as exc:
+        return _failed(request, str(exc), "检查路径是否正确")
 
     if ctx.cancelled:
         return AgentResult.cancelled(request_id=request.request_id)
@@ -172,8 +174,6 @@ def _apply(
     root: Path,
 ) -> tuple[str, str]:
     """真正落盘的同步部分，由 `asyncio.to_thread` 调用。"""
-    if is_sensitive(target, root=root):
-        raise OSError("这个路径不允许访问")
     shown = _display(target, root)
 
     if action == "write":

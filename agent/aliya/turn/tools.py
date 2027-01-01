@@ -1,4 +1,4 @@
-"""Aliya 的工具面：普通 16 个、主动 12 个、活动 7 个。
+"""Aliya 的工具面：普通/主动共用 17 个、活动 7 个。
 
 用闭包把 runtime 绑进工具，避免 `self` 被当成工具参数。
 
@@ -17,10 +17,10 @@ from agent.aliya.memory import MemoryKind, MemoryScope
 from agent.aliya.turn.context import format_moment
 from core.agent import ToolRegistry, tool
 from core.agent.workspace import (
-    WorkspacePathError,
+    PathError,
     aliya_workspace_root,
     read_text,
-    resolve_in_workspace,
+    resolve_path,
 )
 
 #: 一次最多回读的行数与单行长度，避免把整份文件塞进上下文
@@ -114,7 +114,8 @@ def build_tools(
     ) -> str:
         """把一件需要动手完成的事交给平板上的工具，会真正开始执行。
 
-        只用于查资料、改文件、运行程序这类任务；单纯回话请用 send_message，不要派活。
+        只用于查资料、改文件、运行程序这类活，比如翻维修记录、改观测笔记、跑检查；
+        单纯回话请用 send_message，不要派活。
         不确定该用哪个工具时先调 see_desktop。返回任务 id 与标签，后续查进度或取消都用这个 id。
 
         Args:
@@ -179,20 +180,21 @@ def build_tools(
         """看现在是几点、星期几。
 
         想知道「现在」而不想凭感觉猜时用；只读，不会改变任何东西。
-        返回服务端校准过的时间，格式是「年-月-日 时:分（星期）」。
+        返回平板校准过的时间，格式是「年-月-日 时:分（星期）」。
         """
         return format_moment(runtime.now())
 
     @tool
     async def read_file(path: str, start_line: int = 1, max_lines: int = 80) -> str:
-        """读你工作区里某个文件的一小段，带行号。
+        """读你资料区（Aliya/workspace）里某个文件的一小段，带行号。
 
-        想确认文件里到底写了什么时用；只能读 data/Aliya/workspace 内的文本文件，敏感路径会被拒绝。
+        翻维修日志、观测笔记，或想确认文件里到底写了什么时用；
+        相对路径按 Aliya/workspace 解析，也可以直接给绝对路径或 ~ 开头的路径。
         返回带行号的片段与总行数；读不到时返回原因。
         """
         try:
-            target = resolve_in_workspace(path, root=aliya_workspace_root())
-        except WorkspacePathError as exc:
+            target = resolve_path(path, root=aliya_workspace_root())
+        except PathError as exc:
             return str(exc)
         if not target.is_file():
             return f"没有这个文件：{path}"
@@ -210,19 +212,20 @@ def build_tools(
 
     @tool
     async def write_file(path: str, content: str) -> str:
-        """往你自己的工作区写一个文本文件；目录不存在会新建。
+        """往你的资料区（Aliya/workspace）写一份文本记录；目录不存在会新建。
 
-        活动需要留下记录时用，例如维护日志、观测笔记；只能写 data/Aliya/workspace 内的路径，
-        绝不写运行时状态或别人的文件。返回写入结果；越界或过大时返回原因。
-        不传这个文件的内容摘要时不要声称已经写好了。
+        活动需要留下记录时用，例如维修日志、观测笔记、培养皿记录；
+        相对路径按 Aliya/workspace 解析，也可以直接写绝对路径或 ~ 开头的路径。
+        返回写入结果；内容过大时返回原因。
+        没看到写入结果时，不要声称已经写好了。
 
         Args:
-            path: 工作区内的相对路径。
+            path: 文件路径；相对路径按资料区解析，也可以给绝对路径或 ~ 开头的路径。
             content: 要写入的正文。
         """
         try:
-            target = resolve_in_workspace(path, root=aliya_workspace_root())
-        except WorkspacePathError as exc:
+            target = resolve_path(path, root=aliya_workspace_root())
+        except PathError as exc:
             return str(exc)
         if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
             return f"内容超过 {MAX_WRITE_BYTES} 字节，请拆成几个文件"
@@ -235,17 +238,18 @@ def build_tools(
 
     @tool
     async def list_files(path: str = "") -> str:
-        """列出你工作区某个目录下的文件与子目录。
+        """看看你的资料区（Aliya/workspace）某个目录下有哪些文件与子目录。
 
-        想知道手边有什么笔记、上一次记到哪时用；只能列 data/Aliya/workspace 内的路径。
-        返回相对路径列表；目录不存在或越界时返回原因。
+        想知道手边有什么记录、上一次记到哪时用；相对路径按 Aliya/workspace 解析，
+        也可以直接给绝对路径或 ~ 开头的路径。
+        返回相对路径列表；目录不存在时返回原因。
 
         Args:
-            path: 工作区内的相对目录，空串表示根目录。
+            path: 目录路径；相对路径按资料区解析，空串表示资料区根目录。
         """
         try:
-            target = resolve_in_workspace(path or ".", root=aliya_workspace_root())
-        except WorkspacePathError as exc:
+            target = resolve_path(path or ".", root=aliya_workspace_root())
+        except PathError as exc:
             return str(exc)
         if not target.is_dir():
             return f"没有这个目录：{path}"
@@ -262,7 +266,7 @@ def build_tools(
 
     @tool
     def calculate(expression: str) -> str:
-        """算一个算术表达式，比如折扣后多少钱、两个数差多少。
+        """算一个算术表达式，比如试剂配比、零件余量、两个数差多少。
 
         需要精确计算而不是心算时用；只支持加减乘除、整除、取余、乘方与括号，不做单位换算。
         返回计算结果；表达式看不懂或除零时返回原因。
@@ -281,7 +285,7 @@ def build_tools(
 
         只在信息值得长期保留时用；临时状态、客套话不要记。
         kind 取 anchor（锚点）、open_topic（未收尾）、unspoken（未说出口）、fact（事实）。
-        返回是否记住；内容疑似敏感或类型不认识时会拒绝。
+        返回是否记住；类型不认识时会拒绝。
 
         Args:
             note: 要记住的内容，写成一句完整的话，不要只写关键词。
@@ -317,7 +321,7 @@ def build_tools(
     async def plan_followup(text: str, after_minutes: int) -> str:
         """把一件事排进未来，到时间后主动唤醒自己去处理。
 
-        对方提到之后要发生的事（面试、复查、约定），或你想过一阵再问时用。
+        对方提到之后要发生的事（检修、观测、约定），或你想过一阵再问时用。
         到点后会叫醒你，但不会替你执行任务；要不要动手届时再决定。
         返回约定的提醒时间；即使没人说话，你也会被叫醒。
 

@@ -10,7 +10,7 @@ core/                   通用能力层（不依赖 agent）
   config/               .env / YAML 加载、占位符插值、pydantic 配置模型
   logger/               日志门面、上下文、sink、格式化
   llm/                  LLMService 与消息 / 工具 / 图片构造器
-  agent/                工具、注册表、Skill、MCP、工作区沙箱（零件库，不含循环）
+  agent/                工具、注册表、Skill、MCP、路径解析（零件库，不含循环）
   main.py               基础服务入口
   timeutil.py           本机时区兜底
 
@@ -105,7 +105,7 @@ core 不 import agent；agent.aliya 不 import agent.cosmos.services.*
 | `prompt.py` | `system_prompt()`：拼装系统提示各分段 |
 | `skill.py` | `SkillLibrary`：扫描 `data/skills/*/SKILL.md`，只给索引，正文按需读取 |
 | `mcp.py` | `MCPManager`：读 `data/mcp.json`，stdio / http 建连，把远端工具映射为本地 `Tool` |
-| `workspace.py` | 工作区沙箱：`resolve_in_workspace()` 限制路径、拒绝敏感路径、读写文本 |
+| `workspace.py` | 路径解析：`resolve_path()` 按根解析相对路径、支持绝对路径，`read_text()` 读取文本 |
 | `errors.py` | 错误树（`AgentError` 及其子类） |
 
 详见[Agent 工具层](../capabilities/tools.md)。
@@ -167,9 +167,9 @@ cosmos 注册 12 个服务（`BusService` + 11 个 `Service` 子类），连同 
 | --- | --- |
 | `bootstrap.py` | 从配置装配子 agent 卡片与 handler（`load_agents`、`to_card`） |
 | `echo.py` | 回声：原样返回文本 |
-| `edit.py` | 编辑台：在工作区内新建、追加、精确替换文本文件 |
-| `search.py` | 检索台：在工作区内按文件名或内容查找，只读 |
-| `run.py` | 运行台：在工作区内执行白名单命令，捕获输出并限时 |
+| `edit.py` | 编辑台：新建、追加、精确替换文本文件 |
+| `search.py` | 检索台：按文件名或内容查找，只读 |
+| `run.py` | 运行台：执行 shell 命令，捕获输出并限时 |
 | `web.py` | 联网台：调用 DeepSeek 联网搜索与链接阅读能力 |
 
 ### 4.4 transport —— 传输层
@@ -286,7 +286,8 @@ cosmos 注册 12 个服务（`BusService` + 11 个 `Service` 子类），连同 
 | `data/world/ship.json` | 船图（舱室、相邻、步行秒数、信号等级） |
 | `data/mcp.json` | MCP server 清单 |
 | `data/state/` | cosmos 本地运行时状态（终端统计、世界预测、推演轨迹等） |
-| `data/Aliya/` | Aliya 的记忆、生活状态与工具区（`workspace/`） |
+| `data/Aliya/` | Aliya 的记忆与生活状态 |
+| `Aliya/workspace/` | Aliya 的资料区，文件与命令工具的默认工作区 |
 | `data/memory/`、`data/models/` | 外部记忆与模型文件预留目录 |
 
 完整清单与入库约定见[数据目录](data-dirs.md)。

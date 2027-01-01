@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,14 +25,6 @@ _MAX_INTENTS = 50
 
 #: 已回答消息 id 的保留条数；turns 默认只留 200 条，1000 足够覆盖。
 _MAX_ANSWERED = 1000
-
-#: 落盘前拒绝的敏感信息：API key、GitHub token、身份证、银行卡。
-_PII = (
-    re.compile(r"\bsk-[A-Za-z0-9]{8,}\b"),
-    re.compile(r"\bghp_[A-Za-z0-9]{8,}\b"),
-    re.compile(r"\b\d{17}[\dXx]\b"),
-    re.compile(r"\b\d{16,19}\b"),
-)
 
 
 def _json_load(text: str) -> object:
@@ -304,15 +295,12 @@ class MemoryStore:
         return cursors
 
     def remember(self, note: str, kind: str) -> bool:
-        """按 kind 落盘；未知类型与疑似敏感信息直接拒绝。
+        """按 kind 落盘；未知类型直接拒绝。
 
         kind 在工具层已由 Literal 约束，这里再做一次运行时兜底：
         把未知类型静默写进 facts 会让错误的分类长期污染记忆。
         """
         if not note.strip():
-            return False
-        if any(pattern.search(note) for pattern in _PII):
-            log.warning("记忆内容疑似包含敏感信息，已拒绝落盘", 类型=kind, 字数=len(note))
             return False
         if kind == "anchor":
             values = self.load_anchors()
@@ -358,9 +346,6 @@ class MemoryStore:
         """写入一条到期后由 ticker 触发的主动意图。"""
         note = text.strip()
         if not note:
-            return False
-        if any(pattern.search(note) for pattern in _PII):
-            log.warning("意图内容疑似包含敏感信息，已拒绝落盘", 字数=len(note))
             return False
         records = self._read_json("intents.json", [])
         items = list(cast("list[object]", records)) if isinstance(records, list) else []

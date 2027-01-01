@@ -1,4 +1,4 @@
-"""活动回合工具面测试：文件工具存在、写入限制在工作区内。"""
+"""活动回合工具面测试：文件工具存在、可读写工作区内外的路径。"""
 
 from __future__ import annotations
 
@@ -33,9 +33,7 @@ async def test_活动工具面包含文件工具但不派活(
     assert not ({"dispatch_task", "cancel_task", "retry_task"} & names)
 
 
-async def test_写入与列举都在工作区内(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_写入与列举支持工作区外路径(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     tools = {item.name: item for item in build_tools(_runtime(), mode="activity").tools}
     write_func = tools["write_file"].func
@@ -45,8 +43,12 @@ async def test_写入与列举都在工作区内(
     listing = cast("Callable[[str], Awaitable[str]]", listing_func)
     assert "写入成功" in await write("notes/today.md", "# 观测\n今天风很大")
     assert "today.md" in await listing("notes")
-    assert "超出工作区" in await write("../escape.md", "不行")
-    assert (tmp_path / "data/Aliya/workspace/notes/today.md").exists()
+    assert "写入成功" in await write("../escape.md", "可以")
+    assert (tmp_path / "Aliya/escape.md").exists()
+    absolute = tmp_path / "abs.md"
+    assert "写入成功" in await write(str(absolute), "也可以")
+    assert absolute.read_text(encoding="utf-8") == "也可以"
+    assert (tmp_path / "Aliya/workspace/notes/today.md").exists()
 
 
 async def test_关闭工作区写入时不注册写文件工具(

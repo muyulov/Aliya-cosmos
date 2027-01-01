@@ -204,11 +204,12 @@ agent:
         card:
           name: 编辑台 # 展示名用 Aliya 的语言，工程名只留在 id 与文档正文里
           icon: "✏️"
-          summary: 改写工作区里的文件
+          summary: 改写文件与记录
           description: >-
-            在 Aliya 的工作区（data/Aliya/workspace）内修改文本文件：
+            在平板上修改文本文件，比如维修日志、观测笔记：
+            相对路径按你的资料区（Aliya/workspace）解析，也支持绝对路径与 ~ 开头的路径；
             write 整文件覆盖、append 追加、replace 精确替换。
-            不做工作区外操作，不执行命令，不提交 git；replace 找不到原文时不写入任何内容。
+            不执行命令，不提交 git；replace 找不到原文时不写入任何内容。
           capabilities: [file_write, file_edit, code_edit]
           params_schema:
             type: object
@@ -218,7 +219,7 @@ agent:
                 enum: [write, append, replace]
               path:
                 type: string
-                description: 相对工作区的路径
+                description: 文件路径；相对路径按资料区解析，可给绝对路径或 ~ 开头的路径
               content:
                 type: string
                 description: write/append 要写入的正文

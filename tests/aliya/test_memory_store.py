@@ -31,10 +31,10 @@ def test_recent_turns_honours_limit(tmp_path: Path) -> None:
     assert [turn.text for turn in store.recent_turns(limit=2)] == ["3", "4"]
 
 
-def test_remember_rejects_pii(tmp_path: Path) -> None:
+def test_remember_keeps_sensitive_text(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path)
-    assert store.remember("sk-abcdefgh12345678", "fact") is False
-    assert store.load_facts() == []
+    assert store.remember("sk-abcdefgh12345678", "fact") is True
+    assert store.load_facts() == ["sk-abcdefgh12345678"]
 
 
 def test_remember_routes_by_kind(tmp_path: Path) -> None:

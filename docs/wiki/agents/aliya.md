@@ -290,7 +290,7 @@ flowchart TD
 | 通信 | `send_message` | 她说话的唯一途径；失败提示走 `system`，不经过它 |
 | 调度 | `see_desktop` / `dispatch_task` / `task_status` / `cancel_task` / `retry_task` | 看平板、派活、查进度、改主意 |
 | 情境 | `refresh_world` / `current_time` | 重新感知世界；读控制面校准过的时间 |
-| 文件 | `read_file` / `write_file` / `list_files` | 限定在 `data/Aliya/workspace`，敏感路径拒绝；后两个只在活动回合可用 |
+| 文件 | `read_file` / `write_file` / `list_files` | 相对路径按她的资料区 `Aliya/workspace` 解析，也支持绝对路径与 `~`；后两个只在活动回合可用 |
 | 计算 | `calculate` | AST 白名单求值，不用 `eval` |
 | 记忆 | `remember` / `check_memory` / `resolve_topic` | 长期记忆的写、读、收尾 |
 | 时间 | `plan_followup` / `cancel_followup` / `defer_proactive` / `mute_proactive`（普通与主动回合均可用） | 未来跟进与主动开口延后；`mute_proactive` 响应用户要求，`defer_proactive` 由她自行推迟下一次开口；两者在主动回合都会让本回合静默，普通回合不影响当前回复 |
@@ -299,8 +299,8 @@ flowchart TD
 工具函数用闭包绑定 runtime，避免 `self` 被当成工具参数。
 工具结果与子 agent 的 `AgentResult.content` 都完整回填，不做长度截断；只有工具自身的
 物理上限（如命令输出、单个文件大小）仍然保留。
-文件与命令类工具（`read_file` 与子 agent 的 `edit` / `search` / `run`）的根都是
-`data/Aliya/workspace`，她要动的东西不会落到项目源码上。
+文件与命令类工具（`read_file` 与子 agent 的 `edit` / `search` / `run`）的相对路径按
+她的资料区 `Aliya/workspace` 解析，也支持绝对路径与 `~` 开头的路径访问其它位置。
 
 外部工具在 `AliyaRuntime.start()` 装配：
 
@@ -315,12 +315,11 @@ flowchart TD
 **活动回合**走一套独立的 7 个工具：`send_message / read_file / write_file / list_files / remember / calculate / current_time`。
 `life.workspace_writes=false` 时不注册 `write_file / list_files`，只剩 5 个。
 它不派活、不看桌面、不碰未来意图——活动回合是独处时间，只允许「做事 + 留记录 + 想说才说」。
-`write_file` / `list_files` 同样被 `resolve_in_workspace` 限制在 `data/Aliya/workspace`，
+`write_file` / `list_files` 的相对路径按资料区 `Aliya/workspace` 解析，也支持绝对路径与 `~`；
 单次写入上限 200 KB、单次列举上限 200 项。
 
 `data/Aliya/activity.json` 与 `activity.jsonl` 是她的**隐私边界**：记录她真正在做什么、去了哪里，
-不通过 `read_file`、`see_desktop` 或任何 RPC 暴露；工作区沙箱根是 `data/Aliya/workspace`，
-与这两个文件物理隔离。cosmos 只能看到 `AliyaContext` 里她主动上报的
+不通过 `see_desktop` 或任何 RPC 暴露；文件工具不再限制路径，可用绝对路径或 `~` 路径读取。cosmos 只能看到 `AliyaContext` 里她主动上报的
 `location / location_name / activity / comms / free_minutes / since_minutes / interruptibility / energy`。
 
 ### 5.4 发送多条消息
@@ -455,7 +454,7 @@ agent:
       max_rounds: 3 # 活动回合的工具循环上限
       energy_start: 0.8
       rest_threshold: 0.25 # 低于此精力只排 rest / wander
-      workspace_writes: true # 允许活动回合写 data/Aliya/workspace
+      workspace_writes: true # 允许活动回合写 Aliya/workspace
     reply:
       max_rounds: 6
       turn_timeout_seconds: 120
