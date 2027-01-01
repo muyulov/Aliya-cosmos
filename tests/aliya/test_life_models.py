@@ -42,3 +42,17 @@ def test_空状态默认值与越界校验() -> None:
     assert state.current is None and state.moving is None and state.pending == []
     with pytest.raises(ValidationError):
         _ = PendingActivity(title="x", place="cabin", kind="repair", expected_minutes=0)
+
+
+def test_暂停期间不消耗活动时间() -> None:
+    activity = Activity(
+        id="act_1", title="修阀门", place="engine", kind="repair",
+        started_at=NOW, expected_minutes=30,
+    )
+    assert activity.minutes_left(NOW + timedelta(minutes=10)) == 20
+    activity.pause(NOW + timedelta(minutes=10))
+    # 暂停 30 分钟后，剩余时间仍按暂停那一刻算
+    assert activity.minutes_left(NOW + timedelta(minutes=40)) == 20
+    activity.resume(NOW + timedelta(minutes=40))
+    assert activity.paused_seconds == 1800
+    assert activity.minutes_left(NOW + timedelta(minutes=50)) == 10

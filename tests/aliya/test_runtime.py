@@ -2161,3 +2161,32 @@ async def test_说话节流不拦做事(tmp_path: Path) -> None:
     runtime._tick_life = fake_tick_life  # type: ignore[method-assign]
     await runtime._tick_once()
     assert called == [True]
+
+
+def test_world_text_像人一样说话() -> None:
+    runtime = runtime_with_world(
+        WorldInference.model_validate(
+            {
+                "inference_id": "i2",
+                "generated_at": NOW,
+                "snapshot": "夜挺深了，你还在修阀门",
+                "hypotheses": [
+                    {"statement": "他大概已经睡了", "confidence": 0.7, "basis": "这个点没动静"}
+                ],
+                "action_windows": [
+                    {
+                        "window": "等天亮",
+                        "suggestion": "再发一句轻松的",
+                        "rationale": "别吵醒他",
+                        "kind": "check_in",
+                    }
+                ],
+                "self_view": {"situation": "手上的活还没完", "reason": "阀门还没拧紧"},
+            }
+        )
+    )
+    text = runtime._world_text()
+    assert text is not None
+    assert "你心里大概在想：他大概已经睡了" in text
+    assert "要是想做点什么：等天亮 再发一句轻松的" in text
+    assert "（因为阀门还没拧紧）" in text

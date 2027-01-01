@@ -21,8 +21,15 @@ from agent.aliya.life.loop import LifeDecision, LifeLoop
 from agent.aliya.life.models import ActivityState
 from agent.aliya.life.planner import LifePlanner
 from agent.aliya.life.reflection import maybe_reflect
+from agent.aliya.life.routine import in_sleep_window
 from agent.aliya.life.ship import ShipAdapter
 from agent.aliya.life.store import ActivityStore
+from agent.aliya.life.voyage import (
+    ShipControlError,
+    VoyageStore,
+    apply_ship_action,
+    describe_voyage,
+)
 from agent.aliya.memory import MemoryKind, MemoryScope, MemoryStore
 from agent.aliya.ports import ControlPort
 from agent.aliya.prompt.builder import PromptBuilder
@@ -43,10 +50,11 @@ from agent.cosmos.contracts import (
     LinkState,
     PresenceSnapshot,
     ReadablePresence,
+    VoyageSignal,
     WorldInference,
     WorldOutcomeReport,
 )
-from agent.cosmos.contracts.ship import load_ship
+from agent.cosmos.contracts.ship import ShipVoyage, load_ship
 from core.agent import MCPManager, SkillLibrary, Tool, ToolDefinitionError, ToolRegistry
 from core.config.settings import AgentAliyaSettings
 from core.llm import LLMService
@@ -141,6 +149,27 @@ def _gap_text(now: datetime, last_user_at: datetime | None) -> str:
     return f"{seconds / 86400:.1f} 天".replace(".0", "")
 
 
+_VOYAGE_TEXT: dict[str, str] = {
+    "docked": "海獭号靠泊中",
+    "orbit": "海獭号在轨道上",
+    "cruise": "海獭号正在宇宙中巡航",
+    "curvature": "海獭号正在曲率航行，全船通信中断",
+}
+
+
+def _voyage_line(voyage: ShipVoyage | None) -> str:
+    """活动回合里的一句话航次交代；没有航次信息时返回空串。"""
+    if voyage is None:
+        return ""
+    parts = [_VOYAGE_TEXT.get(voyage.status, "海獭号在航行中")]
+    if voyage.destination:
+        parts.append(f"目的地：{voyage.destination}")
+    if voyage.eta_hours is not None:
+        parts.append(f"预计 {voyage.eta_hours:g} 小时后到达")
+    parts.append(f"人造重力 {voyage.gravity:g}g")
+    return "；".join(parts) + "。"
+
+
 def _moment_text(
     now: datetime,
     state: ActivityState | None = None,
@@ -158,12 +187,20 @@ def _moment_text(
             f"约 {activity.expected_minutes} 分钟）"
         )
     if state is not None and state.moving is not None:
+        if state.place != state.moving.from_:
+            return (
+                f"你正走在{place_name(state.place)}，往{place_name(state.moving.to)}去"
+            )
         return (
             f"你正从{place_name(state.moving.from_)}去{place_name(state.moving.to)}，还没到"
         )
-    hour = now.hour
-    if hour >= 23 or hour < 5:
+    if state is not None and state.settle_until is not None and now < state.settle_until:
+        if state.last_finished_title:
+            return f"你刚忙完{state.last_finished_title}，正在收尾，还没开始下一件事。"
+        return "你刚忙完手头的事，正在收尾。"
+    if in_sleep_window(now):
         return "这个点你多半还没睡：数星星、刷信息，或者躺着听通风口响。"
+    hour = now.hour
     if hour < 9:
         return "这个点你通常在整理样本、记观测，或者找点吃的。"
     if 11 <= hour < 14 or 17 <= hour < 20:
@@ -326,6 +363,7 @@ class AliyaRuntime:
         self._life_state: ActivityState | None = None
         self._life_store: ActivityStore | None = None
         self._life_adapter: ShipAdapter | None = None
+        self._voyage_store: VoyageStore | None = None
         self._life_planner: LifePlanner | None = None
         self._life_loop: LifeLoop | None = None
         self._last_activity_at: datetime | None = None
@@ -379,13 +417,17 @@ class AliyaRuntime:
             ),
             config=self._config,
         )
+        # 飞船在宇宙中飞行：航次由 Aliya 控制，启动时从她自己的 voyage.json 恢复
+        self._life_adapter = ShipAdapter(load_ship())
+        self._voyage_store = VoyageStore(self._config.memory.dir)
+        await self._sync_voyage()
+        await self._publish_context()
         if self._config.life.enabled:
             self._life_store = ActivityStore(
                 self._config.memory.dir,
                 energy_start=self._config.life.energy_start,
                 now=self._now,
             )
-            self._life_adapter = ShipAdapter(load_ship())
             self._life_planner = LifePlanner(
                 self._llm,
                 self._life_adapter,
@@ -685,6 +727,40 @@ class AliyaRuntime:
         handle = await self._control.retry_task(task_id)
         return f"已重试，新任务 {handle.task_id}：{handle.label}"
 
+    async def control_ship(
+        self,
+        action: str,
+        *,
+        destination: str = "",
+        eta_hours: float | None = None,
+        gravity: float | None = None,
+    ) -> str:
+        """Aliya 控制飞船：改航向、进出曲率、调人造重力或悬停等待。"""
+        if self._life_adapter is None or self._voyage_store is None:
+            return "船上的控制系统还没接上"
+        try:
+            voyage = apply_ship_action(
+                self._life_adapter.voyage,
+                action,
+                destination=destination,
+                eta_hours=eta_hours,
+                gravity=gravity,
+            )
+        except ShipControlError as exc:
+            return f"控制失败：{exc}"
+        await self._voyage_store.save(voyage)
+        self._life_adapter.set_voyage(voyage)
+        await self._publish_context()
+        log.info("飞船控制", 动作=action, 航次=describe_voyage(voyage))
+        return f"已执行。{describe_voyage(voyage)}"
+
+    async def _sync_voyage(self) -> None:
+        """从 voyage.json 恢复航次；文件缺失时保留船图里的默认航次。"""
+        if self._life_adapter is None or self._voyage_store is None:
+            return
+        voyage = await self._voyage_store.load(self._life_adapter.voyage)
+        self._life_adapter.set_voyage(voyage)
+
     async def refresh_world(self) -> str:
         view = await self._control.refresh_world()
         if view is None:
@@ -904,7 +980,10 @@ class AliyaRuntime:
             and self._life_state.current.interrupted_at is None
         ):
             interrupted = self._life_state.current
-            interrupted.interrupted_at = self._now()
+            now = self._now()
+            interrupted.interrupted_at = now
+            # 被打断时暂停计时：这一轮对话结束后再恢复，别让聊天吃掉她的活动时间
+            interrupted.pause(now)
             if self._life_store is not None:
                 await self._life_store.save(self._life_state)
         turn = TurnContext.from_envelope(envelope)
@@ -1130,18 +1209,39 @@ class AliyaRuntime:
             finally:
                 self._turn_var.reset(token)
                 self._life_queue.task_done()
-                await self._mark_activity_turn_done(turn.activity_id if succeeded else None)
+                note = turn.replies[-1] if turn.replies else ""
+                await self._mark_activity_turn_done(
+                    turn.activity_id if succeeded else None, note
+                )
                 await self._publish_context()
 
-    async def _mark_activity_turn_done(self, activity_id: str | None) -> None:
+    async def _mark_activity_turn_done(
+        self, activity_id: str | None, note: str = ""
+    ) -> None:
         """回写「这件活动跑过回合」；必须重读状态，避免把已结束的活动写回来。"""
         if activity_id is None or self._life_store is None:
             return
         latest = await self._life_store.load()
         self._life_state = latest
         if latest.current is None or latest.current.id != activity_id:
+            # 活动已经先收尾：把结果补到流水里，别让它随回合一起丢掉
+            if note:
+                await self._life_store.annotate(activity_id, note)
             return
         latest.current.turn_done = True
+        if note and not latest.current.notes:
+            latest.current.notes = note[:160]
+        await self._life_store.save(latest)
+
+    async def _resume_activity(self) -> None:
+        """用户这一轮聊完，恢复被打断活动的计时。"""
+        if self._life_store is None:
+            return
+        latest = await self._life_store.load()
+        self._life_state = latest
+        if latest.current is None or latest.current.paused_at is None:
+            return
+        latest.current.resume(self._now())
         await self._life_store.save(latest)
 
     async def _run_worker(self) -> None:
@@ -1223,6 +1323,9 @@ class AliyaRuntime:
                     else:
                         log.info("回合结束", face=None, **fields)
                     await self._report_world_outcome(turn)
+                    # 队列空了再恢复：用户连发几条时，别在两条之间就把活动计时打开
+                    if self._queue.empty() and self._pending_inbound == 0:
+                        await self._resume_activity()
                     await self._publish_context()
                 except Exception:
                     log.exception(
@@ -1421,6 +1524,8 @@ class AliyaRuntime:
         if decision.kind == "move" and decision.destination is not None:
             if decision.reason == "到达":
                 log.info("生活状态：已到达", 地点=decision.destination)
+            elif decision.reason == "经过":
+                log.info("生活状态：经过", 地点=decision.destination)
             else:
                 log.info("生活状态：开始移动", 目的地=decision.destination)
             await self._publish_context()
@@ -1432,9 +1537,19 @@ class AliyaRuntime:
             and decision.activity is not None
             and self._activity_turn_allowed(now)
         ):
+            place_info = (
+                self._life_adapter.place(state.place)
+                if self._life_adapter is not None
+                else None
+            )
+            scene = f"；{place_info.description}" if place_info and place_info.description else ""
+            voyage_line = _voyage_line(
+                self._life_adapter.voyage if self._life_adapter is not None else None
+            )
             turn = TurnContext(
                 user_text=(
-                    f"你现在在{self._place_name(state.place)}。"
+                    f"现在是 {now:%H:%M}，你在{self._place_name(state.place)}{scene}\n"
+                    f"{voyage_line}\n"
                     f"手上的事是：{decision.activity.title}。"
                     f"手边可以做：{decision.activity.output_hint or '自己看着办'}。"
                     "做完把结果记进自己的工作区；想说才说。"
@@ -1594,6 +1709,13 @@ class AliyaRuntime:
         if self._life_state is not None and self._life_state.current is not None:
             activity = self._life_state.current
             parts.append(f"你正在：{activity.title}（在{self._place_name(activity.place)}）")
+        elif (
+            self._life_state is not None
+            and self._life_state.last_finished_title
+            and self._life_state.settle_until is not None
+            and self._now() < self._life_state.settle_until
+        ):
+            parts.append(f"你刚做完：{self._life_state.last_finished_title}（正在收尾）")
         topics = self._memory.load_open_topics()[: self._config.memory.open_topics_limit]
         if topics:
             parts.append("未收尾：" + "、".join(topics))
@@ -1649,7 +1771,7 @@ class AliyaRuntime:
         if view.self_view is not None:
             parts.append(f"你的处境：{view.self_view.situation}")
             if view.self_view.reason:
-                parts.append(f"（原因：{view.self_view.reason}）")
+                parts.append(f"（因为{view.self_view.reason}）")
         limit = self._config.world.max_hypotheses_used
         if limit > 0:
             hypotheses = [
@@ -1659,12 +1781,12 @@ class AliyaRuntime:
             ][:limit]
             if hypotheses:
                 parts.append(
-                    "可能（只是猜测）："
+                    "你心里大概在想："
                     + "；".join(f"{item.statement}（{item.confidence:.0%}）" for item in hypotheses)
                 )
         if view.action_windows:
             parts.append(
-                "时机（仅供参考）："
+                "要是想做点什么："
                 + "；".join(f"{item.window} {item.suggestion}" for item in view.action_windows[:2])
             )
         return "\n".join(parts)
@@ -1959,7 +2081,7 @@ class AliyaRuntime:
                     ),
                     activity=current.title if current is not None else None,
                     comms=(
-                        self._life_adapter.comms_at(state.place, moving=state.moving)
+                        self._life_adapter.comms_now(state.place, moving=state.moving)
                         if state is not None and self._life_adapter is not None
                         else None
                     ),
@@ -1973,6 +2095,11 @@ class AliyaRuntime:
                     ),
                     interruptibility=current.interruptibility if current is not None else None,
                     energy=state.energy if state is not None else None,
+                    voyage=(
+                        VoyageSignal.from_ship(self._life_adapter.voyage)
+                        if self._life_adapter is not None
+                        else None
+                    ),
                 )
             )
         except Exception as exc:

@@ -45,7 +45,11 @@ async def maybe_reflect(
     messages: list[ChatCompletionMessageParam] = [
         {
             "role": "system",
-            "content": "把下面的活动记录写成 1-2 句能记住的短句；用第一人称口吻，不写内部编号。",
+            "content": (
+                "像她晚上躺下前在心里过这一天：从下面的活动记录里挑 1-2 件真记得住的小事或感受，"
+                "用她自己的口吻写成短句。不要写成工作总结，不要逐条复述活动标题，"
+                "不写内部编号；没有具体活动时就写一句今天大概怎么过的。"
+            ),
         },
         {
             "role": "user",

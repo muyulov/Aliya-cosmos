@@ -230,7 +230,9 @@ def _line_with(text: str, words: Sequence[str]) -> str:
     return ""
 
 
-_HINT_PREFIX = re.compile(r"^(?:可能（只是猜测）：|时机（仅供参考）：|你的处境：)")
+_HINT_PREFIX = re.compile(
+    r"^(?:可能（只是猜测）：|时机（仅供参考）：|你的处境：|你心里大概在想：|要是想做点什么：)"
+)
 #: 一行里可能有多条假设，每条都带置信度；不能只剥末尾那个。
 _HINT_CONFIDENCE = re.compile(r"（\d+%）")
 

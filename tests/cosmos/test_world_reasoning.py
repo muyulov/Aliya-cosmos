@@ -415,6 +415,10 @@ async def test_self_信号进入可用名单() -> None:
     _ = await _port(llm).infer(payload)
     system_prompt = cast(str, llm.messages[0][0]["content"])
     assert "self_state" in system_prompt and "ship" in system_prompt
+    # 船信号要明确告诉模型：可达去向、最近有信号的舱室、她独自在船上
+    assert "reachable" in system_prompt and "nearest_signal_place" in system_prompt
+    assert "没有别的船员" in system_prompt
+    assert "curvature" in system_prompt
 
 
 async def test_预测进入契约并裁剪越界值() -> None:
@@ -689,3 +693,12 @@ async def test_趋势轨迹作为信号下发() -> None:
     assert "trend" in system_prompt
     assert '"trend"' in body
     assert '"online_state": "away"' in body
+
+
+async def test_提示词要求像人一样想() -> None:
+    llm = FakeLLM(_draft())
+    _ = await _port(llm).infer(_input(PresenceSignal(online_state="online")))
+    system_prompt = cast(str, llm.messages[0][0]["content"])
+    assert "像人一样想" in system_prompt
+    assert "在忙" in system_prompt and "在睡" in system_prompt
+    assert "不要往戏剧化的方向想" in system_prompt

@@ -98,7 +98,7 @@ class WorldInput(BaseModel):
     last_inference: WorldInferenceDigest | None  # 上一轮结论摘要
     anchors: list[str] = []               # 任务名/工具名/话题等实体短语
     self_state: SelfState | None = None   # 生活层上报的自我状态
-    ship: ShipSignal | None = None        # 通信条件与一步可达去向
+    ship: ShipSignal | None = None        # 所在舱室环境、通信条件与步行可达去向
     trend: list[WorldTrendPoint] = []     # 最近几次观测的压缩轨迹
 ```
 
@@ -219,9 +219,12 @@ class AliyaContext(BaseModel):
     since_minutes: int | None = None       # 这件事已经做了多久
     interruptibility: Literal["high", "medium", "low"] | None = None
     energy: float | None = None            # 0–1
+    voyage: VoyageSignal | None = None     # 她控制并上报的当前航次（巡航/曲率/轨道/靠泊）
 ```
 
 这一块是**由 Aliya 主动提供**的：`ControlService.set_aliya_context(ctx)`。cosmos 只存不解读。不给时字段为 `None`。
+
+`voyage` 来自她自己的 `data/Aliya/voyage.json`：Aliya 用 `control_ship` 工具改航向、进出曲率、调人造重力后上报；cosmos 的 `_ship_signal()` 优先采用它，没有上报时才用船图里的默认航次。曲率航行时 `comms` 会被强制视为 `none`。
 
 `location / location_name / activity / comms / free_minutes / since_minutes / interruptibility / energy` 来自 `data/Aliya/activity.json` 的真实生活状态，不是推测。`comms` 是**她所在舱室**的通信条件，和 Aliya↔cosmos 的心跳链路（`link`）是两件事；控制面收到 `comms` 时会同步给 `TerminalService.set_comms()`，由终端决定积压与延迟。
 
@@ -278,12 +281,29 @@ class SelfState(BaseModel):
 ```python
 class ShipSignal(BaseModel):
     comms: Literal["strong", "weak", "none"] = "strong"
-    nearest_signal_place: str | None = None
+    place: str | None = None              # 当前舱室 id（移动中为经过的走廊）
+    place_name: str | None = None
+    deck: str | None = None               # A 居住科研 / B 工程
+    zone: Literal["command", "habitation", "lab", "engineering",
+                  "utility", "access", "transit"] | None = None
+    noise: Literal["quiet", "moderate", "loud"] | None = None
+    hazard: Literal["none", "noise", "vacuum", "radiation"] | None = None
+    nearest_signal_place: str | None = None   # 最近的强信号舱室（不含走廊）
+    nearest_signal_name: str | None = None
+    nearest_signal_minutes: int | None = None
+    voyage: VoyageSignal | None = None        # 当前航次（宇宙巡航 / 曲率航行 / 轨道 / 靠泊）
     reachable: list[ReachablePlace] = []
 ```
 
-描述她所在位置的通信条件与可达去向。当前实现只填 `comms` 与一步可达的 `reachable`；
-`nearest_signal_place` 保留给后续「最近有信号舱室」计算，暂不填。
+描述她所在位置的通信条件、环境与可达去向。`place / place_name / deck / zone / noise / hazard / comms`
+来自她上报的位置与船图；`nearest_signal_place` 按步行时间计算最近的强信号非走廊舱室；
+`location` 或 `comms` 缺失时 `reachable` 为空、`nearest_signal_*` 为空。
+
+`VoyageSignal` 描述船在宇宙中飞行的状态：`status` 取 `docked / orbit / cruise / curvature`，
+`destination / eta_hours / gravity / note` 给出目的地、预计到达小时数、人造重力与一句话说明。
+它优先取 Aliya 上报的航次（她可以控制飞船），没有上报时才回退到船图的默认 `voyage`。
+`status == "curvature"` 时曲率航行导致全船通信中断：`comms` 强制为 `none`、`nearest_signal_*` 为空，
+提示词要求模型不要再建议「去有信号的舱室」，而是等待或做船上维护；`cruise` 为正常宇宙巡航。
 
 ### 3.11 ReachablePlace
 
@@ -291,11 +311,19 @@ class ShipSignal(BaseModel):
 class ReachablePlace(BaseModel):
     place: str    # 舱室 id，必须来自 data/world/ship.json
     name: str     # 展示名
-    minutes: int  # 步行分钟数
+    minutes: int  # 真实步行分钟数
+    deck: str | None = None
+    zone: Literal["command", "habitation", "lab", "engineering",
+                  "utility", "access", "transit"] | None = None
+    signal: Literal["strong", "weak", "none"] | None = None
+    noise: Literal["quiet", "moderate", "loud"] | None = None
+    activities: list[str] = []   # 到了之后环境里可做的事的例子，不是固定清单
 ```
 
 船图是共享只读事实（`agent/cosmos/contracts/ship.py` + `data/world/ship.json`），cosmos 与 Aliya 都只读。
-世界推理只把「一步可达」的舱室放进 `reachable`，避免给出到不了的建议；`location` 或 `comms` 缺失时 `reachable` 为空。
+世界推理把「4 分钟步行范围内、值得去的非走廊舱室」放进 `reachable`，按耗时排序，并带上到达后的信号、
+噪声与可做的事：这样模型能判断「去食堂再回消息」要花 2 分钟、到了信号才满格，而不是把移动当成瞬移。
+走廊（`zone=transit`）只用于通行，不进入 `reachable`，也不能作为 `target`。
 
 ### 3.12 WorldPrediction
 
@@ -407,6 +435,7 @@ class SelfView(BaseModel):
 | `self_view.situation` | 用她能理解的第二人称口吻，≤ 40 字；空串视为没给 |
 | `self_view.suggested_next` | 只能是 `stay / move / interact`；其它值丢弃为 `None` |
 | `target` | 必须是 `ship.reachable` 中出现的舱室 id；不在名单内的一律丢弃 |
+| 空间约束 | 提示词说明她独自在船上、没有别的船员；信号不足而需要说话时优先考虑去 `nearest_signal_place`；夜里或精力低时不建议去吵闹、真空或辐射舱室久留 |
 | 正文长度 | 默认 LLM 端口约束：`statement` ≤ 40 字、`basis` ≤ 50 字、`window / suggestion / rationale` 各 ≤ 40 字、`self_view.situation / reason` 各 ≤ 40 字、`prediction.note` ≤ 60 字；超长按句界裁剪 |
 | 不写用户消息原文 | 只允许聚合指标 |
 | 不写 agent 内部标识 | 用展示名 |
@@ -785,6 +814,7 @@ total(a)     = immediate(a) + γ × max_b immediate(b | T(s, a))
 
 - 把 `WorldInput` 压成只含可用信号与有效字段的 JSON（去掉 `null`、空串、空列表与空对象；`0`/`false` 保留），再连同系统提示词交给 `LLMService.chat_structured`，输出映射到 `WorldInferenceDraft`，再装配成 `WorldInference`；
 - 固定规则、长度约束与工程词正反例放在 system；user 只放字段清单、占位模板与信号，避免两端重复。输出模板仍放在 user 里：部分兼容端点会忽略 system 的格式要求，只把 user 的 JSON 当成待分析数据；`chat_structured` 解析前会去掉代码围栏与前后解释；
+- 系统提示词要求「像人一样想」：先想最常见、最日常的解释（在忙、在睡、手机放下了），没有新变化就沿用上次判断，不为了显得想得多而凑数，用「大概 / 可能 / 说不准」的说法；正反例要求 `statement` 是她的猜测而不是系统结论；
 - 提示词只列当前输入里真实存在的信号（`time / link / presence / tasks / agents / history / aliya / belief / anchors / self_state / ship / trend`）；`history` 样本不足时移除 `active_hours` 并标记 `sample_sufficient=false`；模型返回的 `signals_used` 与 `basis_signals` 会被再次过滤，未接地的假设直接丢弃；
 - 输出模板使用占位符而不是示例数值，并给出各字段的长度上限；归一化时把泄漏的内部字段名换成自然中文，超长文本按句界裁剪，清洗不干净的假设或行动窗口直接丢弃；
 - 复用全局 `llm.chat` 端点，`world.llm.model` / `temperature` / `max_tokens` 只覆盖本次调用，不单独配密钥；低显著路径（`tick`、好奇心或显著性低于 `light_below_salience` 的普通事件）只换短提示词，模型保持不变，高显著事件与手动刷新走完整提示词；

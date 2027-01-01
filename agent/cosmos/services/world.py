@@ -47,6 +47,7 @@ from agent.cosmos.contracts import (
     TaskSignal,
     TaskSignals,
     TimeSignal,
+    VoyageSignal,
     WorldInference,
     WorldInferenceDigest,
     WorldInferenceEvent,
@@ -55,7 +56,11 @@ from agent.cosmos.contracts import (
     WorldPrediction,
     WorldTrendPoint,
 )
-from agent.cosmos.contracts.ship import ShipGraph, load_ship
+from agent.cosmos.contracts.ship import (
+    WORLD_REACHABLE_MINUTES,
+    ShipGraph,
+    load_ship,
+)
 from agent.cosmos.services.presence import PresenceService
 from agent.cosmos.services.registry import AgentRegistryService
 from agent.cosmos.services.runtime import AgentRuntimeService
@@ -1686,26 +1691,60 @@ class WorldBridgeService(Service):
         )
 
     def _ship_signal(self) -> ShipSignal | None:
-        """把船图折成一步可达的舱室；没有通信条件时不给这个信号。"""
+        """把船图折成她此刻的舱室环境与附近可达去向。
+
+        没有通信条件时不给这个信号；`reachable` 只列步行可达且值得去的舱室
+        （走廊只用于通行），并带上到达后的信号、噪声与可做的事，避免推理侧
+        把「去某个房间」当成瞬移或忽略路上的通信代价。
+        """
         ctx = self._aliya_context
         if ctx is None or ctx.comms is None:
             return None
         ship = self._ship_graph()
+        current = ship.place(ctx.location) if ctx.location is not None else None
         reachable: list[ReachablePlace] = []
         if ctx.location is not None:
-            for neighbor in ship.neighbors(ctx.location):
-                place = ship.place(neighbor)
-                if place is None:
-                    continue
-                seconds = ship.travel_seconds(ctx.location, neighbor) or 0
+            for place, seconds in ship.nearby(
+                ctx.location, max_minutes=WORLD_REACHABLE_MINUTES
+            ):
                 reachable.append(
                     ReachablePlace(
-                        place=neighbor,
+                        place=place.id,
                         name=place.name,
                         minutes=max(1, round(seconds / 60)),
+                        deck=place.deck,
+                        zone=place.zone,
+                        signal=place.signal,
+                        noise=place.noise,
+                        activities=place.activities,
                     )
                 )
-        return ShipSignal(comms=ctx.comms, reachable=reachable)
+        # Aliya 上报的航次优先：她能控制飞船，船图里的 voyage 只是默认值
+        voyage = ctx.voyage if ctx.voyage is not None else VoyageSignal.from_ship(ship.voyage)
+        nearest: tuple[str, int] | None = None
+        if ctx.location is not None and voyage.status != "curvature":
+            nearest = ship.nearest_signal_place(
+                ctx.location, level="strong", ignore_voyage=True
+            )
+        nearest_place = ship.place(nearest[0]) if nearest is not None else None
+        # 曲率航行期间全船通信中断，不能沿用舱室布局上的 strong/weak
+        comms = "none" if voyage.status == "curvature" else ctx.comms
+        return ShipSignal(
+            comms=comms,
+            place=current.id if current is not None else ctx.location,
+            place_name=current.name if current is not None else ctx.location_name,
+            deck=current.deck if current is not None else None,
+            zone=current.zone if current is not None else None,
+            noise=current.noise if current is not None else None,
+            hazard=current.hazard if current is not None else None,
+            nearest_signal_place=nearest_place.id if nearest_place is not None else None,
+            nearest_signal_name=nearest_place.name if nearest_place is not None else None,
+            nearest_signal_minutes=(
+                max(0, round(nearest[1] / 60)) if nearest is not None else None
+            ),
+            voyage=voyage,
+            reachable=reachable,
+        )
 
     def _ship_graph(self) -> ShipGraph:
         if self._ship is None:

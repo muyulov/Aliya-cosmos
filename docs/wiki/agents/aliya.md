@@ -233,7 +233,7 @@ ticker 每 `min(initiative.tick_seconds, life.tick_seconds)` 推一次生活状�
 flowchart TD
     E(["收信封"]) --> BURST["按会话合并连发消息<br/>静默窗口 + typing 感知"]
     BURST --> M["组装上下文<br/>cosmos 轮次 + Aliya 记忆"]
-    M --> L["LLM chat_tools<br/>普通/主动 17 / 活动 7 个工具<br/>+ MCP 与技能工具"]
+    M --> L["LLM chat_tools<br/>普通/主动 18 / 活动 8 个工具<br/>+ MCP 与技能工具"]
     L --> T{"有 tool_calls?"}
     T -->|"有"| X["顺序执行工具<br/>结果回填；send_message 立即投递"]
     X --> R{"未超 6 轮?"}
@@ -282,14 +282,15 @@ flowchart TD
 
 ### 5.3 工具面
 
-普通回合与主动回合共用同一套 17 个工具（`dispatch_task` / `cancel_task` / `retry_task` /
-`read_file` / `defer_proactive` 等都可用）；活动回合单独 7 个：
+普通回合与主动回合共用同一套 18 个工具（`dispatch_task` / `cancel_task` / `retry_task` /
+`read_file` / `defer_proactive` 等都可用）；活动回合单独 8 个：
 
 | 类别 | 工具 | 说明 |
 | --- | --- | --- |
 | 通信 | `send_message` | 她说话的唯一途径；失败提示走 `system`，不经过它 |
 | 调度 | `see_desktop` / `dispatch_task` / `task_status` / `cancel_task` / `retry_task` | 看平板、派活、查进度、改主意 |
 | 情境 | `refresh_world` / `current_time` | 重新感知世界；读控制面校准过的时间 |
+| 飞船 | `control_ship` | 控制航向、曲率引擎、人造重力与悬停；结果写入 `data/Aliya/voyage.json` 并随 `AliyaContext` 上报给 cosmos |
 | 文件 | `read_file` / `write_file` / `list_files` | 相对路径按她的资料区 `Aliya/workspace` 解析，也支持绝对路径与 `~`；后两个只在活动回合可用 |
 | 计算 | `calculate` | AST 白名单求值，不用 `eval` |
 | 记忆 | `remember` / `check_memory` / `resolve_topic` | 长期记忆的写、读、收尾 |
@@ -312,8 +313,8 @@ flowchart TD
 技能正文不进提示词，模型调用内置工具 `load_skill(name)` 时才读取；空库时既不导出工具，也不占索引位置。
 仓库自带示例技能 `data/skills/workspace-tasks/SKILL.md`，说明如何给编辑台、检索台、运行台、联网台填参数。
 
-**活动回合**走一套独立的 7 个工具：`send_message / read_file / write_file / list_files / remember / calculate / current_time`。
-`life.workspace_writes=false` 时不注册 `write_file / list_files`，只剩 5 个。
+**活动回合**走一套独立的 8 个工具：`send_message / read_file / write_file / list_files / remember / calculate / current_time / control_ship`。
+`life.workspace_writes=false` 时不注册 `write_file / list_files`，只剩 6 个。
 它不派活、不看桌面、不碰未来意图——活动回合是独处时间，只允许「做事 + 留记录 + 想说才说」。
 `write_file` / `list_files` 的相对路径按资料区 `Aliya/workspace` 解析，也支持绝对路径与 `~`；
 单次写入上限 200 KB、单次列举上限 200 项。
@@ -332,6 +333,31 @@ flowchart TD
   - 主动回合 → `send_proactive`，一个回合只在第一次成功发送时记一次主动节奏；但通道按 `terminal.proactive.min_interval_seconds`（默认 3600s）对每次调用计时，同一主动回合的后续发送默认会被拒绝（`too_frequent`），失败结果回填给模型。
 - **超长单条**：`reply.max_chars_per_message` 默认 0（不截断），到 cosmos 后由 `deliver` 按 `desktop.max_content_chars`（当前 2000 字）分段并标 `part_index/part_total`；Aliya 本地记忆保存每次 `send_message` 的原文，cosmos 的 `ConversationContext` 只记首段（见 [terminal.md](cosmos/terminal.md#62-格式化规则)）。
 - **出站检查**：每条发送前单独跑 `postcheck`（旁白/工程词/内部 id/状态泄漏）；命中先让模型重写一次，仍命中的部分按清洗结果发送，空文本放弃发送。
+
+### 5.5 船内生活状态机
+
+`data/world/ship.json` 是 Aliya 与 cosmos 共享的只读船图：19 个舱室、2 层甲板（A 居住与科研、B 工程），
+每舱声明 `zone / noise / hazard / supports / signal / description`，边声明步行秒数与通行方式（压力门/爬梯）。
+走廊是 `transit`，只用于通行，不作为活动地点或世界推理的目的地；跨甲板走爬梯，全船端到端约 2 分钟。
+
+`LifeLoop` 每个 tick 只推进一步：活动到点收尾 → 按路线推进移动（经过走廊时更新当前位置，到达终点才开工）
+→ 选下一件事。移动按最短路线逐段走，通信条件按她此刻真正所在的舱室算（还在出发舱室门口时取两端较差值，
+走进工程走廊就是 weak）；世界推理给的 `target` 只接受可达的非走廊舱室，再折成该舱室支持的活动。
+
+| 机制 | 行为 |
+| --- | --- |
+| 作息锚点 | `routine.py` 按日期生成当天的 `DailyRhythm`（同一天稳定、不同天浮动）：起床约 06:10–07:20、入睡约 22:40–23:40；三餐随起床/日期前后漂移（+45 分钟补吃宽限，距上次进餐不足 4 小时不重复）；洗漱在起床后与睡前窗口（距上次超过 16 小时）；锻炼约八成日子安排、窗口 15:00–18:00（距上次超过 20 小时且精力 ≥ 0.35）；约三分之一夜晚容易失眠（精力 ≥ 0.8 时先插 25 分钟阅读）。睡觉与三餐到点会替换未开始的待办；洗漱、锻炼只在待办空档补，不打断已排好的事 |
+| 规划器 | 提示词让模型「像 Aliya 自己在心里盘算」：不用排满、累了就歇、没做完可以接着做，标题像她自己的念头而不是任务清单。把当前舱室、3 分钟内可达的非走廊舱室（步行分钟、信号、噪声、支持的活动类型、环境里可做的事的举例）、精力、距上次吃饭/洗漱/锻炼与最近活动放进提示词；输出 1–3 条，地点必须可达且 `kind` 必须在舱室 `supports` 内。舱室的活动举例不是固定清单，提示词要求写出具体、和最近不重复的活动 |
+| 兜底 | 夜间或精力低于 `rest_threshold` 时零 LLM 兜底；兜底同样按舱室功能筛选，同类型有多组近义活动按日期与舱室稳定轮换并避开最近做过的；当前舱室不适合休息时去最近的合适舱室，不把「躺一会儿」安排进动力室 |
+| 需求记账 | `meal / hygiene / exercise` 活动结束才写 `last_meal_at / last_hygiene_at / last_exercise_at`；活动结束按类型结算精力（休息与吃饭回升，锻炼与修理消耗最多） |
+| 过渡与收尾 | 活动结束后留一小段收尾窗口（修理 3 分钟、整理/吃饭/锻炼 2 分钟、观察/阅读/洗漱 1 分钟，其余 0），期间不急着开始下一件事；用户发消息打断时暂停活动计时（`paused_at` / `paused_seconds`），等这一轮对话结束、队列空了再恢复；活动回合的最后一句话作为结果备注随活动流水落盘，供日终反思使用。日终反思的提示词要求「像她晚上躺下前在心里过这一天」，不写成工作总结 |
+| 活动回合 | 提示带当前时间、舱室名、一句话环境描写与当前航次（巡航/曲率航行/轨道/靠泊）；发送仍受当前舱室的通信条件约束 |
+| 航次状态 | 船图 `voyage` 是默认航次；Aliya 可通过 `control_ship` 控制飞船（改航向、进出曲率、调人造重力、悬停），结果持久化到 `data/Aliya/voyage.json` 并随 `AliyaContext.voyage` 上报；`curvature` 时全船通信强制为 `none`，活动规划不排社交/看消息类活动，提示词说明没有码头、补给船或访客 |
+
+设计依据：NASA《International Space Station Facts and Figures》（加压容积约 1005 m³、可居住容积约 388 m³、常驻 7 人、每天 16 次日出）、
+NASA 2022 年空间站报道（宇航员日均锻炼约 2 小时）、NASA-STD-3001 Vol.2 人居功能（睡眠需控制噪声与光照，卫生区与食品区分离）；
+船体设定沿用《彼方的她-Aliya》人设（海獭号科考船、培育室、曲率引擎与人造重力同源、曲率航行期间通信中断）。
+19 个舱室的步行秒数按 1g 下约 1.2 m/s 的步速加压力门/爬梯开销估算，跨甲板爬梯 30–45 秒，全船端到端约 2 分钟。
 
 ---
 
@@ -501,7 +527,11 @@ agent:
 | 链路中断 | 不调用 `send_message`，消息进 outbox |
 | 问她「在干嘛」 | 回复来自 `activity.json` 的 `current.title`，不是时段文案 |
 | 活动回合 | 只注册活动工具；不出现 `dispatch_task` / `see_desktop` |
-| 活动跨舱室 | 先进入 `move`，到达后才 `start`；不可达地点被丢弃 |
+| 活动跨舱室 | 先进入 `move`，按路线经过走廊（更新位置与通信条件），到达后才 `start`；不可达地点与舱室功能不符的活动被丢弃 |
+| 到点吃饭/睡觉 | 作息按天浮动（`rhythm_for(日期)` 同日稳定、不同天漂移）；睡觉与三餐到点替换未开始的待办，洗漱与锻炼只在待办空档补，不打断已排好的事 |
+| 夜间或低精力 | 规划器不调用模型；兜底只排当前舱室支持的休息或闲逛，不适合就去最近的合适舱室 |
+| 过渡与收尾 | 活动结束后进入收尾窗口（不立刻开新活动）；被打断的活动暂停计时，对话结束才恢复；活动流水带上活动回合留下的备注 |
+| 控制飞船 | `control_ship` 改航向/进出曲率/调重力后，航次写入 `voyage.json`、`AliyaContext.voyage` 上报、通信与活动规划立即跟随变化；非法动作返回「控制失败」且不改状态 |
 | 动力室发消息（`comms=none`） | 收到「信号中断」系统提示；消息积压，恢复后按序补齐 |
 | 日终反思 | 每天最多一次；失败也落盘，不会每个 tick 重调模型 |
 | 工具调用超过 6 轮 | 停止调用；用户回合补一条 system 失败提示，不记成她的回复 |

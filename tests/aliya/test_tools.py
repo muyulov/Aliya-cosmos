@@ -92,6 +92,7 @@ def test_normal_toolset_has_all_tools(runtime: FakeRuntime) -> None:
         "retry_task",
         "refresh_world",
         "current_time",
+        "control_ship",
         "read_file",
         "calculate",
         "check_memory",
@@ -137,3 +138,33 @@ async def test_remember_rejects_unknown_kind(runtime: FakeRuntime) -> None:
     )
     assert "参数校验失败" in result
     assert runtime.remembered == []
+
+
+@pytest.mark.asyncio
+async def test_control_ship_maps_arguments() -> None:
+    class ShipRuntime:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, float | None, float | None]] = []
+
+        async def control_ship(
+            self,
+            action: str,
+            *,
+            destination: str = "",
+            eta_hours: float | None = None,
+            gravity: float | None = None,
+        ) -> str:
+            self.calls.append((action, destination, eta_hours, gravity))
+            return "已执行。"
+
+    runtime = ShipRuntime()
+    registry = build_tools(runtime)  # type: ignore[arg-type]
+    result = await registry.execute(
+        ToolCall(
+            id="1",
+            name="control_ship",
+            arguments='{"action":"set_course","destination":"ESTANU","eta_hours":12}',
+        )
+    )
+    assert "已执行" in result
+    assert runtime.calls == [("set_course", "ESTANU", 12.0, None)]

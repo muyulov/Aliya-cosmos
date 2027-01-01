@@ -158,7 +158,7 @@ cosmos 注册 12 个服务（`BusService` + 11 个 `Service` 子类），连同 
 | `terminal.py` | `TerminalMessage`、`ConversationTurn`、`ConversationContext`、`InboundEnvelope`、`ProactiveReceipt`、`RedactionResult`、`CosmosEvent`、`TaskBrief`、`PinnedFact` |
 | `control.py` | `CosmosCapabilities`（能力协商结果） |
 | `rpc.py` | UDS + NDJSON 的 RPC 信封：`Hello` / `HelloOk` / `Subscribe` / `Inbound` / `Event` / `AckInbound` / `Ping` / `Pong`、`parse_rpc_line()` |
-| `ship.py` | 船图契约：`ShipPlace` / `ShipEdge` / `ShipGraph`、`load_ship()` |
+| `ship.py` | 船图契约：`ShipPlace` / `ShipEdge` / `ShipGraph` / `ShipVoyage`、`load_ship()`；最短路径、可达舱室、最近强信号舱室与功能支持查询 |
 | `world.py` | 世界推理契约：`WorldInput`、`WorldInference`、`Hypothesis`、`ActionWindow`、`WorldOutcomeReport`、`AliyaContext` 等 |
 
 ### 4.3 registry —— 子 agent 与内置工具
@@ -225,7 +225,7 @@ cosmos 注册 12 个服务（`BusService` + 11 个 `Service` 子类），连同 
 | `burst.py` | `Burst`：用户连发消息的合并窗口（纯数据与时间判断） |
 | `context.py` | `TurnContext`：一个回合的输入上下文；时间 / 间隔 / 状态格式化 |
 | `runner.py` | `TurnRunner`：LLM → tool_calls → 回填 → 再问的工具循环 |
-| `tools.py` | `build_tools()`：普通/主动 17 / 活动 7 个工具（`life.workspace_writes=false` 时活动 5 个）；`RuntimePort`；`calculate` 的 AST 白名单求值 |
+| `tools.py` | `build_tools()`：普通/主动 18 / 活动 8 个工具（`life.workspace_writes=false` 时活动 6 个）；`RuntimePort`；`control_ship` 飞船控制；`calculate` 的 AST 白名单求值 |
 | `postcheck.py` | 出站检查：命中规则先重写，仍不通过则遮蔽后发送 |
 
 ### 5.2 memory —— 长期记忆
@@ -239,10 +239,12 @@ cosmos 注册 12 个服务（`BusService` + 11 个 `Service` 子类），连同 
 | 模块 | 职责 |
 | --- | --- |
 | `models.py` | 生活层数据契约：`Activity`、`Move`、`PendingActivity`、`ActivityState` |
-| `loop.py` | `LifeLoop`：零 LLM 状态机（到点结束、移动到达、取下一个活动） |
-| `planner.py` | `LifePlanner`：低频规划，一次产出 1–3 个活动，失败走兜底池 |
+| `loop.py` | `LifeLoop`：零 LLM 状态机（到点结束、按路线经过/到达、作息锚点、取下一个活动） |
+| `planner.py` | `LifePlanner`：低频规划，一次产出 1–3 个活动（按舱室功能与步行距离校验），失败走舱室感知的兜底池 |
+| `routine.py` | `due_routine()`：睡眠、三餐、洗漱、锻炼的作息锚点，优先于 LLM 规划 |
 | `reflection.py` | `maybe_reflect()`：日终反思，把当天活动沉淀为可进记忆的短句 |
-| `ship.py` | `ShipAdapter`：Aliya 侧船图只读查询 |
+| `ship.py` | `ShipAdapter`：Aliya 侧船图只读查询（路线、步行时间、可达舱室、功能支持、所在舱室通信）与可变的当前航次 |
+| `voyage.py` | `apply_ship_action()` / `VoyageStore`：Aliya 控制飞船的动作校验、航次持久化与一句话描述 |
 | `store.py` | `ActivityStore`：小 JSON 原子替换、流水追加、分别加锁 |
 
 ### 5.4 prompt —— 提示词
@@ -283,7 +285,7 @@ cosmos 注册 12 个服务（`BusService` + 11 个 `Service` 子类），连同 
 | `data/config/cosmos.yaml` | 配置唯一来源 |
 | `data/prompt/Aliya.md`、`Aliya.charter.md` | 人设与人格章程 |
 | `data/skills/<name>/SKILL.md` | 技能目录 |
-| `data/world/ship.json` | 船图（舱室、相邻、步行秒数、信号等级） |
+| `data/world/ship.json` | 船图与航次（双层甲板舱室、噪声/危险、功能支持、相邻、步行秒数、信号等级、`voyage` 航次状态） |
 | `data/mcp.json` | MCP server 清单 |
 | `data/state/` | cosmos 本地运行时状态（终端统计、世界预测、推演轨迹等） |
 | `data/Aliya/` | Aliya 的记忆与生活状态 |

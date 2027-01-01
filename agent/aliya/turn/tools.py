@@ -15,6 +15,7 @@ from typing import Literal, Protocol
 
 from agent.aliya.memory import MemoryKind, MemoryScope
 from agent.aliya.turn.context import format_moment
+from agent.cosmos.contracts.ship import ShipControlAction
 from core.agent import ToolRegistry, tool
 from core.agent.workspace import (
     PathError,
@@ -72,6 +73,15 @@ class RuntimePort(Protocol):
     async def cancel_followup(self, text: str) -> str: ...
 
     async def defer(self, minutes: int, reason: str = "") -> str: ...
+
+    async def control_ship(
+        self,
+        action: str,
+        *,
+        destination: str = "",
+        eta_hours: float | None = None,
+        gravity: float | None = None,
+    ) -> str: ...
 
 
 def build_tools(
@@ -183,6 +193,32 @@ def build_tools(
         返回平板校准过的时间，格式是「年-月-日 时:分（星期）」。
         """
         return format_moment(runtime.now())
+
+    @tool
+    async def control_ship(
+        action: ShipControlAction,
+        destination: str = "",
+        eta_hours: float | None = None,
+        gravity: float | None = None,
+    ) -> str:
+        """控制海獭号的航向、曲率引擎与人造重力。
+
+        你真的要改变飞船状态时调用，不要只在嘴上说「我去开曲率引擎」；
+        改航向用 set_course（必须给目的地），进入曲率用 engage_curvature（先有目的地，
+        进入后全船通信中断），退出用 disengage_curvature，调重力用 set_gravity
+        （0 为失重，1 为正常），让船在当前坐标环绕等待用 hold。
+        返回控制结果与当前航次。
+
+        Args:
+            action: 控制动作，取 set_course / engage_curvature / disengage_curvature / \
+set_gravity / hold。
+            destination: set_course 的目的地；其它动作留空。
+            eta_hours: set_course 时预计到达的小时数，可省略。
+            gravity: set_gravity 时的人造重力，0 到 2 之间。
+        """
+        return await runtime.control_ship(
+            action, destination=destination, eta_hours=eta_hours, gravity=gravity
+        )
 
     @tool
     async def read_file(path: str, start_line: int = 1, max_lines: int = 80) -> str:
@@ -377,7 +413,7 @@ def build_tools(
         activity_items = [send_message, read_file]
         if workspace_writes:
             activity_items += [write_file, list_files]
-        activity_items += [remember, calculate, current_time]
+        activity_items += [remember, calculate, current_time, control_ship]
         registry.register(*activity_items)
     else:
         registry.register(
@@ -389,6 +425,7 @@ def build_tools(
             retry_task,
             refresh_world,
             current_time,
+            control_ship,
             read_file,
             calculate,
             check_memory,

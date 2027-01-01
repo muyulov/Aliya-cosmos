@@ -11,6 +11,15 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from agent.cosmos.contracts.ship import (
+    HazardLevel,
+    NoiseLevel,
+    ShipVoyage,
+    SignalLevel,
+    VoyageStatus,
+    Zone,
+)
+
 #: 时段
 type DayPeriod = Literal["morning", "afternoon", "evening", "night", "unknown"]
 
@@ -181,6 +190,28 @@ class WorldInferenceDigest(BaseModel):
     prediction: WorldPrediction | None = None
 
 
+class VoyageSignal(BaseModel):
+    """当前航次：船在宇宙中飞行的状态。"""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
+
+    status: VoyageStatus = "cruise"
+    destination: str | None = None
+    eta_hours: float | None = Field(default=None, ge=0)
+    gravity: float = Field(default=1.0, ge=0, le=2)
+    note: str = ""
+
+    @classmethod
+    def from_ship(cls, voyage: ShipVoyage) -> VoyageSignal:
+        return cls(
+            status=voyage.status,
+            destination=voyage.destination or None,
+            eta_hours=voyage.eta_hours,
+            gravity=voyage.gravity,
+            note=voyage.note,
+        )
+
+
 class AliyaContext(BaseModel):
     """Aliya 主动提供的上下文：cosmos 只存不解读。"""
 
@@ -200,16 +231,26 @@ class AliyaContext(BaseModel):
     since_minutes: int | None = None
     interruptibility: Literal["high", "medium", "low"] | None = None
     energy: float | None = Field(default=None, ge=0, le=1)
+    #: 她控制并上报的当前航次；cosmos 只用它解释船在宇宙中的状态
+    voyage: VoyageSignal | None = None
 
 
 class ReachablePlace(BaseModel):
-    """从当前位置一步可达、且值得去的舱室。"""
+    """步行可达、值得去的舱室（不含走廊等过道）。"""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
 
     place: str
     name: str
     minutes: int = Field(ge=0)
+    #: 甲板与功能区，帮她判断「下楼」「去工程区」这类空间关系
+    deck: str | None = None
+    zone: Zone | None = None
+    #: 到了之后的通信条件与噪声
+    signal: SignalLevel | None = None
+    noise: NoiseLevel | None = None
+    #: 到了之后适合做的事（舱室功能提示）
+    activities: list[str] = Field(default_factory=list)
 
 
 class SelfState(BaseModel):
@@ -227,12 +268,24 @@ class SelfState(BaseModel):
 
 
 class ShipSignal(BaseModel):
-    """她所在舱室的通信条件与可达去向。"""
+    """她所在舱室的通信条件、环境、航次与可达去向。"""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
 
-    comms: Literal["strong", "weak", "none"] = "strong"
+    comms: SignalLevel = "strong"
+    #: 她此刻所在的舱室（移动中为正在经过的走廊）
+    place: str | None = None
+    place_name: str | None = None
+    deck: str | None = None
+    zone: Zone | None = None
+    noise: NoiseLevel | None = None
+    hazard: HazardLevel | None = None
+    #: 最近能正常通信的舱室；已在其中时为当前位置
     nearest_signal_place: str | None = None
+    nearest_signal_name: str | None = None
+    nearest_signal_minutes: int | None = None
+    #: 航次状态；曲率航行时全船通信中断，nearest_signal_* 为空
+    voyage: VoyageSignal | None = None
     reachable: list[ReachablePlace] = Field(default_factory=list)
 
 

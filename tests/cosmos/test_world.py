@@ -872,7 +872,15 @@ async def test_组装输入时带上自我状态与船图(
     payload = port.payloads[0]
     assert payload.self_state is not None and payload.self_state.comms == "none"
     assert payload.ship is not None and payload.ship.comms == "none"
-    assert {item.place for item in payload.ship.reachable} == {"incubator", "hangar"}
+    assert payload.ship.place == "engine" and payload.ship.noise == "loud"
+    assert payload.ship.voyage is not None and payload.ship.voyage.status == "cruise"
+    assert payload.ship.voyage.destination == "深空观测点"
+    assert payload.ship.nearest_signal_place == "incubator"
+    assert payload.ship.nearest_signal_minutes == 2
+    places = {item.place: item for item in payload.ship.reachable}
+    assert "galley" in places and places["galley"].minutes >= 1
+    assert "corridor_b" not in places
+    assert places["reactor"].signal == "none"
     assert all(item.minutes >= 1 for item in payload.ship.reachable)
 
 
@@ -887,3 +895,32 @@ def test_行动选择结果带目标() -> None:
     )
     choice = ActionChoice(action="act", window="稍后")
     assert _target_for_window([window], choice) == "galley"
+
+
+async def test_aliya_上报的航次覆盖船图默认航次(
+    settings: Settings, clock: ClockService, bus: BusService
+) -> None:
+    from agent.cosmos.contracts import AliyaContext, VoyageSignal
+
+    settings.agent.cosmos.world.enabled = True
+    service = make_service(settings, clock, bus)
+    port = FakePort(inference=make_inference())
+    service.set_port(port)
+    await service.set_aliya_context(
+        AliyaContext(
+            location="engine",
+            activity="修阀门",
+            comms="strong",
+            voyage=VoyageSignal(
+                status="curvature", destination="ESTANU", eta_hours=12, gravity=1.0
+            ),
+        )
+    )
+    _ = await service.refresh(force=True)
+    payload = port.payloads[0]
+    assert payload.ship is not None
+    assert payload.ship.voyage is not None
+    assert payload.ship.voyage.status == "curvature"
+    assert payload.ship.voyage.destination == "ESTANU"
+    assert payload.ship.comms == "none"
+    assert payload.ship.nearest_signal_place is None

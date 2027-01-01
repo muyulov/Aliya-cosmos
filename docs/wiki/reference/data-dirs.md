@@ -9,9 +9,9 @@
 | `data/prompt/Aliya.md` | Aliya 人设，唯一来源 | 是 |
 | `data/prompt/Aliya.charter.md` | 人格章程（可见部分进 prompt，实现约束不进） | 是 |
 | `data/skills/<name>/SKILL.md` | 技能目录 | 是 |
-| `data/world/ship.json` | 船图：舱室、相邻、步行秒数、信号等级 | 是 |
+| `data/world/ship.json` | 船图与航次：舱室（甲板/功能区/噪声/危险/功能支持/信号/环境描写）、相邻、步行秒数、通行方式、`voyage` 航次状态（巡航/曲率/轨道/靠泊、目的地、人造重力） | 是 |
 | `data/state/` | cosmos 本地运行时状态 | 否（仅放行 `README.md`） |
-| `data/Aliya/` | Aliya 的记忆与生活状态 | 否 |
+| `data/Aliya/` | Aliya 的记忆与生活状态（含她控制飞船后写入的 `voyage.json`） | 否 |
 | `Aliya/workspace/` | Aliya 的资料区，文件与命令工具的默认工作区 | 否 |
 
 ## 配置

@@ -105,6 +105,32 @@ class ActivityStore:
             with self._log_path.open("a", encoding="utf-8") as handle:
                 _ = handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    async def annotate(self, activity_id: str, notes: str) -> None:
+        """给最近一条同 id 的流水补上结果备注；活动先收尾、回合后结束时用。"""
+        text = notes.strip()
+        if not activity_id or not text or not self._log_path.exists():
+            return
+        async with self._lock:
+            try:
+                lines = self._log_path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                return
+            for index in range(len(lines) - 1, -1, -1):
+                try:
+                    data = json.loads(lines[index])
+                except ValueError:
+                    continue
+                if not isinstance(data, dict) or data.get("id") != activity_id:
+                    continue
+                if str(data.get("notes", "")).strip():
+                    return
+                data["notes"] = text[:160]
+                lines[index] = json.dumps(data, ensure_ascii=False)
+                tmp = self._log_path.with_suffix(".jsonl.tmp")
+                _ = tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                await asyncio.to_thread(os.replace, tmp, self._log_path)
+                return
+
     def recent(self, limit: int = 10) -> list[dict[str, object]]:
         """按时间正序返回最近若干条流水；只读文件尾巴，坏行直接跳过。"""
         if limit <= 0 or not self._log_path.exists():
