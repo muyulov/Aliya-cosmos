@@ -9,6 +9,7 @@
 | --- | --- |
 | 把项目跑起来 | [快速开始](getting-started.md) |
 | 看懂进程与组件怎么连 | [架构总览](architecture/overview.md) → [cosmos 通信拓扑](architecture/cosmos-topology.md) |
+| 快速了解各模块职责 | [模块功能总览](reference/modules.md) |
 | 改配置、接自己的模型端点 | [配置](config.md) → [能力层](capabilities/llm.md) |
 | 写一个工具给 agent 用 | [工具开发](development/tools.md) |
 | 了解 cosmos 的注册、调度、终端 | [cosmos 定位与组件](agents/cosmos/overview.md) |
@@ -26,7 +27,7 @@
 | [Agent](agents/index.md) | cosmos 的 11 项规范与 Aliya 的实现边界 |
 | [开发指南](development/index.md) | 工具、Skill、MCP、ReAct、测试门禁 |
 | [运维](operations/logging.md) | 日志、部署形态、隐私边界 |
-| [参考](reference/glossary.md) | 术语表、数据目录、命令速查 |
+| [参考](reference/modules.md) | 模块功能总览、术语表、数据目录、命令速查 |
 
 ## 文档约定
 

@@ -104,6 +104,7 @@ nav:
       - 部署: operations/deploy.md
       - 隐私: operations/privacy.md
   - 参考:
+      - 模块功能总览: reference/modules.md
       - 术语表: reference/glossary.md
       - 数据目录: reference/data-dirs.md
       - 命令速查: reference/commands.md
