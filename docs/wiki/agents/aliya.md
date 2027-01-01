@@ -233,7 +233,7 @@ ticker 每 `min(initiative.tick_seconds, life.tick_seconds)` 推一次生活状�
 flowchart TD
     E(["收信封"]) --> BURST["按会话合并连发消息<br/>静默窗口 + typing 感知"]
     BURST --> M["组装上下文<br/>cosmos 轮次 + Aliya 记忆"]
-    M --> L["LLM chat_tools<br/>普通 16 / 主动 12 / 活动 7 个工具<br/>+ MCP 与技能工具"]
+    M --> L["LLM chat_tools<br/>普通/主动 17 / 活动 7 个工具<br/>+ MCP 与技能工具"]
     L --> T{"有 tool_calls?"}
     T -->|"有"| X["顺序执行工具<br/>结果回填；send_message 立即投递"]
     X --> R{"未超 6 轮?"}
@@ -282,8 +282,8 @@ flowchart TD
 
 ### 5.3 工具面
 
-普通回合 16 个工具，主动回合 12 个（去掉 `dispatch_task` / `cancel_task` / `retry_task` / `read_file`，
-主动搭话不该派重活）：
+普通回合与主动回合共用同一套 17 个工具（`dispatch_task` / `cancel_task` / `retry_task` /
+`read_file` / `defer_proactive` 等都可用）；活动回合单独 7 个：
 
 | 类别 | 工具 | 说明 |
 | --- | --- | --- |
@@ -293,7 +293,7 @@ flowchart TD
 | 文件 | `read_file` / `write_file` / `list_files` | 限定在 `data/Aliya/workspace`，敏感路径拒绝；后两个只在活动回合可用 |
 | 计算 | `calculate` | AST 白名单求值，不用 `eval` |
 | 记忆 | `remember` / `check_memory` / `resolve_topic` | 长期记忆的写、读、收尾 |
-| 时间 | `plan_followup` / `cancel_followup` / `defer_proactive`（主动回合）/ `mute_proactive`（用户回合） | 未来跟进与主动开口延后；用户回合只能延后之后的主动消息，不影响当轮回复 |
+| 时间 | `plan_followup` / `cancel_followup` / `defer_proactive` / `mute_proactive`（普通与主动回合均可用） | 未来跟进与主动开口延后；`mute_proactive` 响应用户要求，`defer_proactive` 由她自行推迟下一次开口；两者在主动回合都会让本回合静默，普通回合不影响当前回复 |
 
 本地工具的运行时能力统一由 `RuntimePort` 提供（`send` / `describe_desktop` / `dispatch` / `now` 等），
 工具函数用闭包绑定 runtime，避免 `self` 被当成工具参数。
@@ -306,7 +306,7 @@ flowchart TD
 
 | 来源 | 装配方式 | 失败行为 | 开关 |
 | --- | --- | --- | --- |
-| MCP | `MCPManager.from_file()` 读 `data/mcp.json`，工具只注册进普通回合（主动回合无人值守，不接外部工具）；`stop()` 时断开 | 建连失败启动期抛错；单个工具重名只跳过并告警 | `agent.aliya.tools.mcp_enabled` |
+| MCP | `MCPManager.from_file()` 读 `data/mcp.json`，工具注册进普通与主动回合（两者共用同一工具面）；`stop()` 时断开 | 建连失败启动期抛错；单个工具重名只跳过并告警 | `agent.aliya.tools.mcp_enabled` |
 | Skill | `SkillLibrary.load()` 扫描 `data/skills/*/SKILL.md`；索引由 `PromptBuilder(extra_index=...)` 拼在人格之后、工具说明之前 | frontmatter 非法或重名在加载期抛 `SkillError` | `agent.aliya.tools.skills_enabled` |
 
 技能正文不进提示词，模型调用内置工具 `load_skill(name)` 时才读取；空库时既不导出工具，也不占索引位置。

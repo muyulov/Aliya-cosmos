@@ -81,24 +81,6 @@ async def test_send_message_maps_to_deliver(runtime: FakeRuntime) -> None:
     assert runtime.delivered == ["在吗"]
 
 
-def test_proactive_toolset_is_small(runtime: FakeRuntime) -> None:
-    registry = build_tools(runtime, proactive=True)  # type: ignore[arg-type]
-    assert set(registry.names) == {
-        "send_message",
-        "see_desktop",
-        "task_status",
-        "refresh_world",
-        "current_time",
-        "calculate",
-        "check_memory",
-        "resolve_topic",
-        "plan_followup",
-        "cancel_followup",
-        "defer_proactive",
-        "remember",
-    }
-
-
 def test_normal_toolset_has_all_tools(runtime: FakeRuntime) -> None:
     registry = build_tools(runtime)  # type: ignore[arg-type]
     assert set(registry.names) == {
@@ -117,6 +99,7 @@ def test_normal_toolset_has_all_tools(runtime: FakeRuntime) -> None:
         "plan_followup",
         "cancel_followup",
         "mute_proactive",
+        "defer_proactive",
         "remember",
     }
 

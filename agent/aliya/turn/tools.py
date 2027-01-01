@@ -77,13 +77,10 @@ class RuntimePort(Protocol):
 def build_tools(
     runtime: RuntimePort,
     *,
-    proactive: bool = False,
-    mode: Literal["normal", "proactive", "activity"] = "normal",
+    mode: Literal["normal", "activity"] = "normal",
     workspace_writes: bool = True,
 ) -> ToolRegistry:
-    """按回合类型装配工具面；活动回合既不派活也不看桌面。"""
-    if mode == "activity":
-        proactive = False
+    """装配工具面：普通与主动回合共用同一套工具，活动回合独立。"""
     @tool
     async def send_message(text: str) -> str:
         """给对方发一条消息，他只能通过这条消息看见你。
@@ -344,9 +341,10 @@ def build_tools(
 
     @tool
     async def defer_proactive(minutes: int, reason: str = "") -> str:
-        """把下一次主动开口往后推，这次先不说话。
+        """把下一次主动开口往后推。
 
-        现在不适合打扰、但过一会儿可能合适时用；主动回合调用后本回合保持静默。
+        现在不适合主动打扰、但过一会儿可能合适时用；主动回合调用后本回合保持静默，
+        普通回合只影响之后的主动开口，不影响当前回复。
         返回新的检查时间。
 
         Args:
@@ -360,7 +358,8 @@ def build_tools(
         """让之后由你主动发起的消息安静一段时间。
 
         只在对方明确说「先别找我」「我要忙了」「别打扰」时用；它只管未来的主动开口，
-        不改变这一轮：对方刚说完话，你仍然要正常回复，也不要把这件事写进回复里。
+        普通回合不改变这一轮：对方刚说完话，你仍然要正常回复，也不要把这件事写进回复里；
+        主动回合调用后本回合保持静默。
         返回确认。
 
         Args:
@@ -376,21 +375,6 @@ def build_tools(
             activity_items += [write_file, list_files]
         activity_items += [remember, calculate, current_time]
         registry.register(*activity_items)
-    elif proactive:
-        registry.register(
-            send_message,
-            see_desktop,
-            task_status,
-            refresh_world,
-            current_time,
-            calculate,
-            check_memory,
-            resolve_topic,
-            plan_followup,
-            cancel_followup,
-            defer_proactive,
-            remember,
-        )
     else:
         registry.register(
             send_message,
@@ -408,6 +392,7 @@ def build_tools(
             plan_followup,
             cancel_followup,
             mute_proactive,
+            defer_proactive,
             remember,
         )
     return registry

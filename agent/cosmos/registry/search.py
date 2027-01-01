@@ -151,23 +151,31 @@ def _scan(
             and not is_sensitive(Path(current) / name, root=base)
         ]
         for name in files:
-            path = Path(current) / name
-            if is_sensitive(path, root=base):
-                continue
             if pattern and not fnmatch.fnmatch(name, pattern):
                 continue
             if mode == "files":
                 if needle in name.lower():
+                    path = Path(current) / name
+                    if is_sensitive(path, root=base):
+                        continue
                     hits.append(f"{_relative(path, root)}")
             else:
-                hits.extend(_match_content(path, root, needle))
+                path = Path(current) / name
+                if is_sensitive(path, root=base):
+                    continue
+                remaining = limit - len(hits)
+                if remaining <= 0:
+                    return hits[:limit]
+                hits.extend(_match_content(path, root, needle, remaining))
             if len(hits) >= limit:
                 return hits[:limit]
     return hits[:limit]
 
 
-def _match_content(path: Path, root: Path, needle: str) -> list[str]:
-    """逐行找子串；二进制与大文件直接跳过。"""
+def _match_content(path: Path, root: Path, needle: str, limit: int) -> list[str]:
+    """逐行找子串；二进制与大文件直接跳过，凑够上限就停止读取。"""
+    if limit <= 0:
+        return []
     try:
         size = path.stat().st_size
         if size > MAX_FILE_BYTES:
@@ -177,15 +185,16 @@ def _match_content(path: Path, root: Path, needle: str) -> list[str]:
             if b"\x00" in head:
                 return []
             _ = handle.seek(0)
-            text = handle.read().decode("utf-8", errors="replace")
+            found: list[str] = []
+            for number, raw_line in enumerate(handle, start=1):
+                line = raw_line.decode("utf-8", errors="replace")
+                if needle in line.lower():
+                    found.append(f"{_relative(path, root)}:{number}: {line.strip()}")
+                    if len(found) >= limit:
+                        break
+            return found
     except OSError:
         return []
-
-    found: list[str] = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        if needle in line.lower():
-            found.append(f"{_relative(path, root)}:{number}: {line.strip()}")
-    return found
 
 
 def _relative(path: Path, root: Path) -> str:

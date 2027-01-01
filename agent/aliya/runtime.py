@@ -350,7 +350,7 @@ class AliyaRuntime:
             persona += "\n\n" + load_persona(include)
         charter = load_charter(self._config.persona.charter)
         tools = build_tools(self)
-        proactive_tools = build_tools(self, proactive=True)
+        proactive_tools = build_tools(self)
         try:
             extra_index = await self._attach_external_tools(tools, proactive_tools)
         except BaseException:
@@ -444,7 +444,7 @@ class AliyaRuntime:
         """把 MCP 工具与技能库接到回合工具面上。
 
         返回技能索引文本，由 PromptBuilder 拼进 system；空库返回空串。
-        MCP 只进普通回合：主动回合是无人值守的，不应自行调用任意外部工具。
+        MCP 与技能工具对普通回合、主动回合一致可用。
         MCP 建连失败直接抛出（工具不能无声消失）；单个工具重名只跳过并告警。
         """
         if self._config.tools.mcp_enabled:
@@ -452,6 +452,7 @@ class AliyaRuntime:
             await manager.start()
             self._mcp = manager
             self._register_quietly(tools, manager.tools)
+            self._register_quietly(proactive_tools, manager.tools)
         if not self._config.tools.skills_enabled:
             return ""
         library = SkillLibrary.load()

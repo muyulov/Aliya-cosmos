@@ -150,6 +150,21 @@ async def test_edit_replace_count_zero_treated_as_one(tmp_path: Path) -> None:
     assert path.read_text(encoding="utf-8") == "y x\n"
 
 
+async def test_edit_write_preserves_file_mode(tmp_path: Path) -> None:
+    path = tmp_path / "a.txt"
+    _ = path.write_text("old", encoding="utf-8")
+    path.chmod(0o640)
+
+    result = await edit.handle(
+        make_request("edit", action="write", path="a.txt", content="new"),
+        ctx(),
+    )
+
+    assert result.status == "ok"
+    assert path.read_text(encoding="utf-8") == "new"
+    assert path.stat().st_mode & 0o7777 == 0o640
+
+
 async def test_edit_requires_content_for_write() -> None:
     result = await edit.handle(make_request("edit", action="write", path="a.txt"), ctx())
     assert result.status == "failed"
@@ -199,6 +214,19 @@ async def test_search_keeps_long_line_whole(tmp_path: Path) -> None:
     result = await search.handle(make_request("search", query="needle"), ctx())
     assert result.content is not None
     assert "x" * 1_000 in result.content
+
+
+async def test_search_stops_at_result_limit(tmp_path: Path) -> None:
+    _ = (tmp_path / "many.txt").write_text("needle\n" * 50, encoding="utf-8")
+
+    result = await search.handle(
+        make_request("search", query="needle", mode="content", max_results=3),
+        ctx(),
+    )
+
+    assert result.status == "ok"
+    assert result.content is not None
+    assert len(result.content.splitlines()) == 3
 
 
 async def test_search_skips_sensitive_dir(tmp_path: Path) -> None:

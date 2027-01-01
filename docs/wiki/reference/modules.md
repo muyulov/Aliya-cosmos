@@ -225,7 +225,7 @@ cosmos 注册 12 个服务（`BusService` + 11 个 `Service` 子类），连同 
 | `burst.py` | `Burst`：用户连发消息的合并窗口（纯数据与时间判断） |
 | `context.py` | `TurnContext`：一个回合的输入上下文；时间 / 间隔 / 状态格式化 |
 | `runner.py` | `TurnRunner`：LLM → tool_calls → 回填 → 再问的工具循环 |
-| `tools.py` | `build_tools()`：普通 16 / 主动 12 / 活动 7 个工具（`life.workspace_writes=false` 时活动 5 个）；`RuntimePort`；`calculate` 的 AST 白名单求值 |
+| `tools.py` | `build_tools()`：普通/主动 17 / 活动 7 个工具（`life.workspace_writes=false` 时活动 5 个）；`RuntimePort`；`calculate` 的 AST 白名单求值 |
 | `postcheck.py` | 出站检查：命中规则先重写，仍不通过则遮蔽后发送 |
 
 ### 5.2 memory —— 长期记忆

@@ -211,6 +211,7 @@ def _apply(
 def _atomic_write(target: Path, text: str) -> None:
     """同目录临时文件 + `os.replace`：进程被杀或磁盘满不会留下半截文件。"""
     temp_name = ""
+    mode = target.stat().st_mode & 0o7777 if target.exists() else None
     try:
         with tempfile.NamedTemporaryFile(
             "w",
@@ -222,6 +223,8 @@ def _atomic_write(target: Path, text: str) -> None:
             temp_name = handle.name
             _ = handle.write(text)
         os.replace(temp_name, target)
+        if mode is not None:
+            os.chmod(target, mode)
     except BaseException:
         if temp_name:
             with contextlib.suppress(OSError):
