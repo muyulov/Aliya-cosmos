@@ -114,6 +114,7 @@ async def test_tool_loop_then_send(runtime: FakeRuntime) -> None:
 
 @pytest.mark.asyncio
 async def test_max_rounds_fallback(runtime: FakeRuntime) -> None:
+    """轮数用尽且收尾回合也没产出正文时，发系统提示。"""
     llm = FakeLLM()
     llm.replies = [
         AssistantReply(
@@ -127,14 +128,37 @@ async def test_max_rounds_fallback(runtime: FakeRuntime) -> None:
     await runner.run(turn=turn)
     assert runtime.delivered == []
     assert runtime.notices == [AgentAliyaSettings().reply.fallback_text]
-    assert llm.calls == AgentAliyaSettings().reply.max_rounds
+    # 工具轮数 + 收尾回合
+    assert llm.calls == AgentAliyaSettings().reply.max_rounds + 1
+
+
+@pytest.mark.asyncio
+async def test_max_rounds_wrapup_sends_summary(runtime: FakeRuntime) -> None:
+    """收尾回合拿到正文时直接发给用户，而不是降级提示。"""
+    llm = FakeLLM()
+    llm.replies = [
+        AssistantReply(
+            content=None,
+            tool_calls=(ToolCall(id=str(i), name="see_desktop", arguments="{}"),),
+        )
+        for i in range(6)
+    ]
+    llm.replies.append(AssistantReply(content="平板看过了，暂时没动静。", tool_calls=()))
+    runner = make_runner(llm, runtime)
+    turn = TurnContext(user_text="在吗", sender=runtime.send, system_sender=runtime.send_system)
+    await runner.run(turn=turn)
+    assert runtime.delivered == ["平板看过了，暂时没动静。"]
+    assert runtime.notices == []
 
 
 @pytest.mark.asyncio
 async def test_empty_reply_falls_back(runtime: FakeRuntime) -> None:
-    """模型既没调工具也没给正文时，必须发系统提示而不是静默结束。"""
+    """空回复先补写重试一次，仍为空才发系统提示。"""
     llm = FakeLLM()
-    llm.replies = [AssistantReply(content=None, tool_calls=())]
+    llm.replies = [
+        AssistantReply(content=None, tool_calls=()),
+        AssistantReply(content=None, tool_calls=()),
+    ]
     runner = make_runner(llm, runtime)
     turn = TurnContext(user_text="在吗", sender=runtime.send, system_sender=runtime.send_system)
     runtime.turn = turn
@@ -142,6 +166,25 @@ async def test_empty_reply_falls_back(runtime: FakeRuntime) -> None:
     assert runtime.delivered == []
     assert runtime.notices == [AgentAliyaSettings().reply.fallback_text]
     assert turn.sent is False
+    assert llm.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_empty_reply_retries_then_sends(runtime: FakeRuntime) -> None:
+    """第一次空回复补写重试后拿到正文：正常发送，不给系统提示。"""
+    llm = FakeLLM()
+    llm.replies = [
+        AssistantReply(content=None, tool_calls=()),
+        AssistantReply(content="刚走神了，在的。", tool_calls=()),
+    ]
+    runner = make_runner(llm, runtime)
+    turn = TurnContext(user_text="在吗", sender=runtime.send, system_sender=runtime.send_system)
+    runtime.turn = turn
+    await runner.run(turn=turn)
+    assert runtime.delivered == ["刚走神了，在的。"]
+    assert runtime.notices == []
+    assert turn.sent is True
+    assert llm.calls == 2
 
 
 @pytest.mark.asyncio

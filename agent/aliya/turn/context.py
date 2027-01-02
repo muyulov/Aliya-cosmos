@@ -18,6 +18,9 @@ from agent.cosmos.contracts import InboundEnvelope, ReadablePresence
 
 _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
 
+#: 危机回合只标状态与优先级：怎么回应由人格与准则决定，不替她写台词。
+_CRISIS_GUIDE = "（对方的话里有求助或危险信号：先回应这个人本身，别的都往后放。）"
+
 
 def format_moment(value: datetime) -> str:
     """把时间写成她读得懂的样子：日期 + 时分 + 星期。"""
@@ -100,6 +103,8 @@ class TurnContext:
     activity_id: str = ""
     #: 队列满时是否允许丢弃；只有进度类汇报可以丢。
     droppable: bool = False
+    #: 本回合输入里有求助或危险信号；上下文只标优先级，不规定话术。
+    crisis: bool = False
     replies: list[str] = field(default_factory=list)
     #: 回合开始时绑定的世界建议；收尾回写用，避免回合中途被新推演替换
     world_inference_id: str = ""
@@ -166,6 +171,8 @@ class TurnContext:
         gap = format_gap(self.now, self.last_reply_at)
         if gap is not None:
             parts.append(f"距上次说话：{gap}（只用来判断语气，不要直接提）")
+        if self.crisis:
+            parts.append(_CRISIS_GUIDE)
         parts.extend(
             part.strip()
             for part in (self.memory, self.presence, self.tasks, self.desktop, self.world)

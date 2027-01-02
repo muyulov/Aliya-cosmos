@@ -987,6 +987,7 @@ class AliyaRuntime:
             if self._life_store is not None:
                 await self._life_store.save(self._life_state)
         turn = TurnContext.from_envelope(envelope)
+        turn.crisis = self._crisis
         turn.last_reply_at = self._last_reply_at
         if len(burst) > 1:
             # 合并回合只写一条 `:reply`；同批次的消息 id 交给回合收尾统一登记。

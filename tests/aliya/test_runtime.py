@@ -534,9 +534,10 @@ async def test_输入上限从最后一条消息重新计时(tmp_path: Path) -> 
 async def test_危机消息跳过合并窗口(tmp_path: Path) -> None:
     """命中危机词时不等静默窗口，安全优先。"""
     control = FakeControl()
+    llm = FakeLLM()
     runtime = AliyaRuntime(
         control=control,
-        llm=FakeLLM(),
+        llm=llm,
         config=make_config(
             tmp_path,
             inbound=AgentAliyaInboundSettings(
@@ -551,6 +552,9 @@ async def test_危机消息跳过合并窗口(tmp_path: Path) -> None:
         await asyncio.wait_for(runtime.wait_idle(), timeout=1)
         assert control.delivered == ["在。"]
         assert runtime._crisis is True
+        # 危机回合的上下文要标出信号与优先级；只标状态，不规定话术。
+        assert "危险信号" in llm.prompt_text
+        assert "问她" not in llm.prompt_text
     finally:
         await runtime.stop()
 
