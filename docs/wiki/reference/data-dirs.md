@@ -10,7 +10,7 @@
 | `data/prompt/Aliya.charter.md` | 人格章程（可见部分进 prompt，实现约束不进） | 是 |
 | `data/skills/<name>/SKILL.md` | 技能目录 | 是 |
 | `data/world/ship.json` | 船图与航次：舱室（甲板/功能区/噪声/危险/功能支持/信号/环境描写）、相邻、步行秒数、通行方式、`voyage` 航次状态（巡航/曲率/轨道/靠泊、目的地、人造重力） | 是 |
-| `data/state/` | cosmos 本地运行时状态 | 否（仅放行 `README.md`） |
+| `data/state/` | cosmos 本地运行时状态 | 否（`.gitignore` 放行 `README.md`，但该文件尚未创建） |
 | `data/Aliya/` | Aliya 的记忆与生活状态（含她控制飞船后写入的 `voyage.json`） | 否 |
 | `Aliya/workspace/` | Aliya 的资料区，文件与命令工具的默认工作区 | 否 |
 
@@ -20,37 +20,9 @@
 
 ## Skill 目录
 
-每个技能一个子目录，入口固定为 `SKILL.md`：
+每个技能一个子目录，入口固定为 `SKILL.md`；目录结构、frontmatter 格式与扫描规则见[提示拼装与 Skill](../development/prompt-skill.md)。
 
-```text
-data/skills/
-  pdf/
-    SKILL.md
-  docx/
-    SKILL.md
-```
-
-`SKILL.md` 必须以 YAML frontmatter 开头，`name` 与 `description` 必填：
-
-```markdown
----
-name: pdf
-description: 处理 PDF 文件：抽取文本、合并拆分、填表单
----
-
-# 使用说明
-
-具体步骤……
-```
-
-约定：
-
-- 只扫描一级子目录；没有 `SKILL.md` 的子目录会被忽略。
-- 系统提示里只出现「名称 + 一句话描述」，正文由模型调用 `load_skill(name)` 按需读取。
-- 目录里除 `SKILL.md` 之外的脚本与附件不会被读取或执行。
-- frontmatter 非法、缺字段、重名会在加载期报错（`SkillError`）。
-
-仓库自带一个示例：`workspace-tasks/SKILL.md`，说明怎么给编辑台、检索台、运行台、联网台填参数。Aliya 侧由 `agent.aliya.tools.skills_enabled` 控制是否加载（默认开启）。
+仓库自带示例 `data/skills/workspace-tasks/SKILL.md`，说明怎么给编辑台、检索台、运行台、联网台填参数。Aliya 侧由 `agent.aliya.tools.skills_enabled` 控制是否加载（默认开启）。
 
 ## 运行时状态
 

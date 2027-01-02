@@ -263,7 +263,8 @@ flowchart TD
 提示词分层：系统提示只放准则、人格与技能索引；工具索引（名称 + 描述首行）与动态上下文
 （时间、记忆、状态、任务、桌面、世界）拼成一条独立的 `[当前上下文]` 消息，排在历史之前。
 时间按控制面时区给出；Aliya 进程自己的日志时间戳取本进程配置的 `clock.tz`，握手后业务时间以控制面回报的时区为准（正常共用同一份配置，二者一致）。桌面快照只在有工具在忙或异常时注入，全空闲时不写，避免模型反复播报「都闲着」。
-长期记忆里的最近事实也会进上下文——`remember(kind=fact)` 只写不读，等于没记。
+长期记忆里的最近事实也会进上下文：`remember(kind=fact)` 写进 facts.json 后，
+`_compose_memory` 会把最近几条以「记得：…」拼回提示词，`check_memory` 也能查回——写和读是同一个闭环，不是只写不读。
 工具结果原样回填、不截断；历史完整使用上游窗口，不再二次裁剪条数或内容。
 出站消息默认也不截断（`reply.max_chars_per_message=0`）；超长内容由终端按段投递。
 
@@ -322,7 +323,8 @@ flowchart TD
 
 `data/Aliya/activity.json` 与 `activity.jsonl` 是她的**隐私边界**：记录她真正在做什么、去了哪里，
 不通过 `see_desktop` 或任何 RPC 暴露；文件工具不再限制路径，可用绝对路径或 `~` 路径读取。cosmos 只能看到 `AliyaContext` 里她主动上报的
-`location / location_name / activity / comms / free_minutes / since_minutes / interruptibility / energy`。
+`location / location_name / activity / comms / free_minutes / since_minutes / interruptibility / energy`，
+外加她自己控制并上报的 `voyage`（见 §5.5 航次状态）。
 
 ### 5.4 发送多条消息
 
@@ -441,7 +443,7 @@ agent:
       dir: data/Aliya
       max_turns: 200
       summary_chars: 600
-      anchors: [风信子, 拉姆石, 高马尾, 兔子狗] # 关系暗号，摘要时必须保留
+      anchors: [风信子, 拉姆石, 高马尾, 兔子狗, 海獭号] # 关系暗号，摘要时必须保留
     inbound:
       merge_enabled: true
       merge_window_seconds: 0.8 # 最后一条消息之后等多久再起回合

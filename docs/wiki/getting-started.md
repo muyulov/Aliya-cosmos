@@ -84,6 +84,7 @@ core/
   service/       业务层：服务基类、容器、注册表、具体服务实现
   logger/        日志层：颜文字、结构化上下文、单行/树形/JSON 格式化、sink 装配
   config/        配置层：YAML 骨架加载与占位符插值
+  timeutil.py    时间工具：本机时区兜底（业务时区仍以 clock.tz 为准）
   llm/           LLM 层：对话 / 结构化 / 工具调用 / 多模态
   agent/         Agent 工具层：工具声明与执行、Skill、MCP、系统提示拼装
 agent/
@@ -92,6 +93,10 @@ agent/
 data/           配置与运行数据：config/cosmos.yaml 为配置骨架，可安全提交
   Aliya/        Aliya 的数据根：记忆文件与工具区（运行时产物，不入库）
     workspace/  文件与命令工具区（不存在时自动创建）
+  prompt/       人格与准则：Aliya.md、Aliya.charter.md
+  memory/       记忆库（运行时产物，不入库）
+  world/        世界模型数据
+  state/        运行状态：控制面 socket、桌面布局、世界推理轨迹（不入库）
   skills/       技能目录：<name>/SKILL.md
   mcp.json      MCP server 清单（标准 mcpServers 结构）
 tests/           测试

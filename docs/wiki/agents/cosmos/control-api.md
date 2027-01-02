@@ -157,7 +157,7 @@ class DispatchHandle(BaseModel):
 
 | 方法 | 是否阻塞 | 说明 |
 | --- | --- | --- |
-| `plan()` | 是（≤ 3s） | 只算计划，不产生副作用 |
+| `plan()` | 是（≤ 5s） | 只算计划，不产生副作用 |
 | `invoke_agent()` | 否 | 立即返回 `task_id`，结果经事件推送 |
 | `execute_plan()` | 否 | 同上，整批提交并返回 `DispatchHandle`；结果等 `dispatch.finished` |
 | `cancel_*()` | 是（≤ 5s） | 等宽限期结束；未退出时返回成功但状态标 `stalled` |
@@ -187,7 +187,7 @@ async def report_world_outcome(self, report: WorldOutcomeReport) -> dict[str, ob
 | `set_presence_visibility()` | 她可以要求「别让我看这个」：列出的字段停止推送并折叠；传空列表恢复。cosmos 不问原因 |
 | `get_link_state()` | `up` / `unstable` / `down`；`down` 期间 `deliver` 会进队列而不是失败；心跳超时后自动降级 |
 | `report_presence()` | 外部通道上报在线/输入/设备状态；Aliya 不需要也不应该伪造用户状态 |
-| `get_world_view()` | 走缓存；`force=True` 同步等一次新推演（受 10s 超时，默认不复用缓存） |
+| `get_world_view()` | 走缓存；`force=True` 同步等一次新推演（受 12s 超时，默认不复用缓存） |
 | `refresh_world()` | 绕过窗口，但允许复用相同输入的缓存；事件链路常用，返回结果或 `None` |
 | `set_aliya_context()` | 只存不解读；覆盖式写入，`None` 字段表示清除。`comms` 变化会同步到终端投递策略（积压 / 延迟），见[终端 §7.2](terminal.md#72-投递语义) |
 | `report_world_outcome()` | 只接收「执行了哪个建议」这类行为事实，不含消息原文；是否被回应由 cosmos 用下一轮观测判定，Aliya 不自报效果 |

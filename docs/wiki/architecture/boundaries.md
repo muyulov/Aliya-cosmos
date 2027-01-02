@@ -29,7 +29,7 @@ agent.cosmos → core
 | `ConversationContext`（历史摘要、用户状态摘要） | 怎么使用这些上下文 |
 | `ControlService` / `ControlPort` 全部方法（桌面、调度、订阅） | 何时调用、调用哪个 |
 | `WorldInference`（状态摘要、假设、行动窗口） | 采纳还是忽略 |
-| `TerminalService.send_to_user()` / `notify()` | 说什么、什么时候说 |
+| `TerminalService.deliver()` / `notify()` / `send_proactive()` | 说什么、什么时候说 |
 
 代码层面的硬约束：
 
@@ -62,6 +62,8 @@ agent.cosmos → core
 | `PresenceError` | 状态字段非法、采集开关冲突 |
 | `PresencePrivacyError` | 请求了未授权字段 |
 | `MessageDeliveryError` | 投递失败且重试耗尽 |
+| `ContractVersionError` | 契约主版本不一致，不做兼容猜测 |
+| `CosmosPermissionError` | 越权调用 |
 
 配置类错误继承 `core.service.ServiceError` 的语义（启动失败、进程退出）；运行期错误不杀进程，只影响单条链路。
 

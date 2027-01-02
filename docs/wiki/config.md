@@ -2,15 +2,7 @@
 
 配置以 `data/config/cosmos.yaml` 为唯一来源（路径相对当前工作目录）。该文件可安全提交，因为它不含任何明文密钥。要调整配置，改这个文件即可。
 
-```yaml
-app:
-  env: dev                   # 部署时可改成 ${APP_ENV:dev}，由环境变量顶掉
-log:
-  level: DEBUG               # 仓库骨架用 DEBUG；代码内置默认是 INFO
-  json: false
-  layout: line               # line（默认，字段内联成一行）/ tree（字段成树）
-  color: auto                # auto（仅终端）/ always / never
-```
+顶层节点是 `app` / `log` / `service` / `clock` / `llm` / `agent`，各键的当前值统一见下方[配置项](#配置项)表，不再重复罗列。
 
 ## 占位符
 
@@ -58,9 +50,9 @@ log:
 
 | 端点字段 | 仓库当前值 | 说明 |
 | --- | --- | --- |
-| `base_url` | `https://api.deepseek.com/v1` | 端点地址，chat 与 vision 相同；换供应商时改这里。代码内置默认是 OpenAI 官方端点 |
+| `base_url` | `http://127.0.0.1:7863/v1` | 端点地址，chat 与 vision 相同；换供应商时改这里。代码内置默认是 OpenAI 官方端点 |
 | `api_key` | 空 | 密钥，YAML 里写 `${DEEPSEEK_API_KEY:}` 由 `.env` 提供；留空则该端点不可用（只警告，不影响启动） |
-| `model` | `deepseek-flash` | 该端点的模型；走 vision 端点需显式传 `endpoint="vision"`。代码内置默认是 `gpt-4o-mini` |
+| `model` | `global:deepseek-v4.1-flash` | 该端点的模型；走 vision 端点需显式传 `endpoint="vision"`。代码内置默认是 `gpt-4o-mini` |
 | `timeout` | `60` | 单次请求超时秒数，必须为正数 |
 | `retries` | `2` | SDK 重试次数，`0` 关闭 |
 | `structured_mode` | `json_object` | 结构化输出模式。仓库骨架用 `json_object`（DeepSeek 不支持 `json_schema`），该模式要求提示词里出现 json 字样；换成支持 `json_schema` 的端点时可改回 |

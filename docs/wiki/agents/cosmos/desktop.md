@@ -4,7 +4,7 @@ agent 桌面是 cosmos 向 Aliya 呈现子 agent 的唯一入口，形态对应�
 
 **桌面是给 Aliya 看的面板，不是用户界面。** 用户看不到 agent 桌面，也看不到子 agent 的名称与状态。
 
-对 Aliya 而言，这不是「agent 注册表」，而是**平板上能做的事**。她认知里只有工具与功能，没有 agent、没有模型、没有调度队列。因此展示层的文案必须翻译成她的语言：
+对 Aliya 而言，这不是「agent 注册表」，而是**平板上能做的事**：她认知里只有工具与功能，没有调度队列。因此展示层的文案必须翻译成她的语言（信息差与称呼约束见 [cosmos 定位与组件](overview.md#设定映射必须维持的信息差)）：
 
 | 不要出现 | 换成 |
 | --- | --- |
@@ -130,12 +130,14 @@ type AgentStatus = Literal["idle", "queued", "running", "stalled", "abnormal", "
 
 ### 3.3 告警
 
-| 事件 | 推送 | 冷却 |
-| --- | --- | --- |
-| 进入 `abnormal` | 立即推 `agent.abnormal` | 同一 agent 5 分钟内不重复推 |
-| 进入 `stalled` | 立即推一次 | 10 分钟 |
-| 任务超时 | 随 `agent.abnormal` 一起推，`reason="timeout"` | —— |
-| 恢复正常 | 不推送，仅刷新桌面 | —— |
+| 事件 | 推送 |
+| --- | --- |
+| 进入 `abnormal` | 立即推 `agent.abnormal` |
+| 进入 `stalled` | 立即推一次 |
+| 任务超时 | 随 `agent.abnormal` 一起推，`reason="timeout"` |
+| 恢复正常 | 不推送，仅刷新桌面 |
+
+推送由 `AgentRuntimeService._publish_abnormal()` 直接发布 `agent.abnormal` 事件，没有冷却与去重（`agent/cosmos/services/runtime.py`）；消费方按需自行过滤。
 
 恢复不推送：Aliya 需要知道「出事了」，不需要知道「没事了」。桌面刷新足够。
 
@@ -178,7 +180,7 @@ type ReadableTone = Literal["calm", "busy", "strained", "alarming", "muted"]
 | `idle` 且用过 | `空闲，最近使用在 {相对时间}` | `calm` | `None` |
 | `idle` 且从未用过 | `空闲，还没用过` | `calm` | `None` |
 
-派生规则集中在一处实现（`DesktopService._readable()`），不散落在渲染层。新增规则时优先在表尾追加，避免改动既有文案导致 Aliya 侧的行为漂移。
+派生规则集中在一处实现（`DesktopService.readable(agent_id)`），不散落在渲染层。新增规则时优先在表尾追加，避免改动既有文案导致 Aliya 侧的行为漂移。
 
 ### 4.2 文案纪律
 

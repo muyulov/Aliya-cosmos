@@ -30,6 +30,7 @@ core/agent/
   prompt.py      system_prompt(*sections)
   skill.py       SkillLibrary：扫描 data/skills、索引、load_skill
   mcp.py         MCPConfig / MCPServerSettings / MCPManager
+  workspace.py   路径解析：resolve_path / read_text
 
 data/skills/<name>/SKILL.md   技能目录（可提交）
 data/mcp.json                 MCP server 清单（可提交，密钥用占位符）

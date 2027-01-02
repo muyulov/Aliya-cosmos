@@ -47,17 +47,7 @@ async with MCPManager.from_file() as mcp:
 
 ## Skill
 
-技能放在 `data/skills/<name>/SKILL.md`（固定路径，不开放配置），每份以 YAML frontmatter 开头：
-
-```markdown
----
-name: pdf
-description: 处理 PDF 文件：抽取文本、合并拆分、填表单
----
-
-# 使用说明
-具体步骤……
-```
+技能放在 `data/skills/<name>/SKILL.md`（固定路径，不开放配置）；frontmatter 格式与加载规则见[提示拼装与 Skill](../development/prompt-skill.md)。
 
 - 渐进式披露：`library.index()` 只把「名称 + 一句话描述」拼进 system，正文由内置 `load_skill(name)` 工具按需读取；空库时 `index()` 返回空串、不导出工具。
 - frontmatter 缺字段、语法错、重名在加载期报 `SkillError`；目录不存在按空库处理（只警告）。
@@ -65,33 +55,8 @@ description: 处理 PDF 文件：抽取文本、合并拆分、填表单
 
 ## MCP
 
-配置固定读 `data/mcp.json`，沿用生态通用的 `mcpServers` 结构（键即 server 名）：
+配置固定读 `data/mcp.json`，沿用生态通用的 `mcpServers` 结构；配置字段、占位符规则与接入步骤见[MCP 接入](../development/mcp.md)。
 
-```json
-{
-  "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "./"]
-    },
-    "remote": {
-      "type": "http",
-      "url": "http://127.0.0.1:3001/mcp",
-      "headers": {"Authorization": "Bearer ${MCP_TOKEN:}"},
-      "timeout": 60
-    }
-  }
-}
-```
-
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `type` | `stdio` | `stdio` / `http`（streamable HTTP） |
-| `command` / `args` / `env` | 空 | `stdio` 必填 `command`；`env` 由 SDK 与进程默认环境合并 |
-| `url` / `headers` | 空 | `http` 必填 `url` |
-| `timeout` | `60` | 建连 + initialize + list_tools 的上限（秒）；`npx` 首次下载可能很慢 |
-
-- 占位符复用 YAML 那套规则（`${VAR}` / `${VAR:默认}` / `$$`，取值来自进程环境与 `.env`）。
 - 生命周期由 `async with` 掌握：`MCPManager.from_file()` 读配置，`start()` 并发建连，`tools` 返回映射后的工具，`stop()` 断开；都幂等。
 - 工具名映射为 `{server}__{tool}`（非法字符换 `_`，超 64 字符截断）；`inputSchema` 原样透传，参数只校验「是 JSON 对象」，schema 由 server 校验。
 - 任一 server 建连失败即关闭已连的并抛 `MCPConnectionError`（超时是它的子类 `MCPTimeoutError`），不静默跳过。

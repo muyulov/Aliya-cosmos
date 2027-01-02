@@ -25,6 +25,7 @@ Agent 层测试位于 `tests/agent/`：
 | `test_prompt.py` | 空段跳过、空行连接、全空报错 |
 | `test_skill.py` | 扫描、frontmatter 校验、索引、按需读取、目录不存在 |
 | `test_mcp.py` | 配置解析、连接生命周期、工具映射、结果归一、超时与回滚 |
+| `test_workspace.py` | 工作区路径解析与文本读取（`resolve_path` / `read_text`） |
 
 写新工具时建议同时补一条测试，至少覆盖：
 
@@ -46,17 +47,11 @@ MCP 相关测试优先注入 `connector` 或假会话，避免依赖 `npx` 与�
 
 ### 新增一个 Skill
 
-1. 新建 `data/skills/<name>/SKILL.md`。
-2. 写 frontmatter 的 `name` 与 `description`。
-3. 正文写操作步骤，模型通过 `load_skill` 读取。
-4. 重启后 `SkillLibrary.load()` 自动发现。
+步骤见[提示拼装与 Skill](prompt-skill.md#3-新增一个-skill)。
 
 ### 接入一个 MCP server
 
-1. 在 `data/mcp.json` 的 `mcpServers` 下增加条目。
-2. 密钥写占位符，真实值放 `.env`。
-3. 用 `async with MCPManager.from_file() as mcp` 启动并注册 `mcp.tools`。
-4. 确认工具名前缀符合预期。
+步骤见 [MCP 接入](mcp.md#6-接入一个-mcp-server)。
 
 ## 常见坑
 

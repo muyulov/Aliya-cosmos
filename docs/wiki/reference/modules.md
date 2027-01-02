@@ -290,7 +290,6 @@ cosmos 注册 12 个服务（`BusService` + 11 个 `Service` 子类），连同 
 | `data/state/` | cosmos 本地运行时状态（终端统计、世界预测、推演轨迹等） |
 | `data/Aliya/` | Aliya 的记忆与生活状态 |
 | `Aliya/workspace/` | Aliya 的资料区，文件与命令工具的默认工作区 |
-| `data/memory/`、`data/models/` | 外部记忆与模型文件预留目录 |
 
 完整清单与入库约定见[数据目录](data-dirs.md)。
 

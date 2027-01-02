@@ -50,7 +50,7 @@ async def run_agent(llm, question: str) -> str:
 
 ## 错误处理
 
-所有异常继承 `AgentError`，调用方一次 `except AgentError` 即可兜住整层：
+所有异常继承 `AgentError`，调用方一次 `except AgentError` 即可兜住整层，完整错误类型清单见[Agent 工具层](../capabilities/tools.md#错误)：
 
 ```python
 from core.agent import AgentError
@@ -60,18 +60,6 @@ try:
 except AgentError as exc:
     log.error("Agent 层错误", 错误类型=type(exc).__name__, 消息=str(exc))
 ```
-
-| 类型 | 触发条件 |
-| --- | --- |
-| `AgentError` | 基类 |
-| `ToolDefinitionError` | docstring 缺失、参数缺注解、`*args` / `**kwargs`、重名注册 |
-| `ToolNotFoundError` | 执行了未注册的工具名 |
-| `PromptError` | `system_prompt()` 的所有分段都为空 |
-| `SkillError` | frontmatter 缺失或非法、缺字段、重名、文件读不动 |
-| `SkillNotFoundError` | `load_skill()` 传了不存在的名字（`SkillError` 子类） |
-| `MCPConfigError` | `data/mcp.json` 读不动、JSON 非法、字段不合法、占位符缺值 |
-| `MCPConnectionError` | 建连、initialize 或 list_tools 失败 |
-| `MCPTimeoutError` | 上述三步超时（`MCPConnectionError` 子类） |
 
 区分两类失败：
 

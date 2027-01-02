@@ -54,12 +54,12 @@ class AgentCard(BaseModel):
 | `id` | 是 | `^[a-z][a-z0-9_]{1,31}$`，全局唯一 | API 与事件里用它，不随展示名变化 |
 | `name` | 是 | 1–24 字符 | 展示名，**给 Aliya 看的**；避免 `agent`/`模型`/`调度` 这类工程词，可改；`id` 不可改 |
 | `version` | 否 | `X.Y.Z` | 用于兼容性判断，见 [extension.md](extension.md#4-版本与兼容) |
-| `icon` | 是 | emoji 或 `icon:<name>` | 桌面渲染用，缺省由 `id` 首字母生成 |
+| `icon` | 是 | emoji 或 `icon:<name>` | 桌面渲染用，缺省为 `"🔧"` |
 | `summary` | 是 | 1–20 字 | 桌面上只显示这一句，写「做什么」不写「怎么用」 |
-| `description` | 是 | 20–400 字 | 给 Aliya 与匹配模型读；写适用场景、边界、不适用的情况 |
+| `description` | 是 | 字数不设硬上限 | 给 Aliya 与匹配模型读；写适用场景、边界、不适用的情况 |
 | `capabilities` | 是 | 至少 1 项，`^[a-z][a-z0-9_]*$` | 粗筛标签，不要写成长句 |
 | `params_schema` | 是 | 合法 JSON Schema（object） | cosmos 只校验「是对象」，字段级校验由子 agent 自己做并回填 |
-| `examples` | 否 | ≤ 5 条 | 每条含 `input` 与可选 `note`，提高自然语言匹配的准确率 |
+| `examples` | 否 | 每条含 `input` 与可选 `note`，提高自然语言匹配的准确率；不宜过长 |
 | `desktop` | 是 | 见 2.2 | 缺省值由注册表补，但显式写更好维护 |
 | `execution` | 是 | 见 2.3 | 缺省值有，但超时一定显式给 |
 | `permissions` | 是 | 见 2.4 | 默认全拒，按需打开 |

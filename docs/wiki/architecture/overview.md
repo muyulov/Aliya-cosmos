@@ -29,6 +29,7 @@
 
 | 组件 | 关键职责 | 依赖 |
 | --- | --- | --- |
+| `BusService` | 进程内总线：持有 `MessageBus` / `EventBus`，对话消息与事件的投递宿主 | `ClockService` |
 | `AgentRegistryService` | `AgentCard` 注册、查询、能力检索 | `AgentCosmosSettings` |
 | `AgentRuntimeService` | 任务生命周期、进度、取消、超时、幂等去重 | `AgentRegistryService` |
 | `DesktopService` | 布局、分组、排序、可见性、桌面快照 | `AgentRegistryService` |

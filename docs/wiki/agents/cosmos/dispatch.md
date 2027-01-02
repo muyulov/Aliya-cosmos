@@ -227,7 +227,7 @@ class DispatchOutcome(BaseModel):
 | --- | --- |
 | 去重键 | `sha256(session_id + agent_id + 规范化 params)` |
 | 去重窗口 | 60 秒 |
-| 命中行为 | 返回已有 `task_id`，不新建任务，事件标 `deduplicated=true` |
+| 命中行为 | 返回已有 `task_id`，不新建任务；命中时只记日志（「命中幂等窗口，返回已有任务」），事件不携带去重标记 |
 | supersede | `cancel_on_supersede=true` 时，同 `session_id` + 同 agent 的旧任务被取消，新任务继续 |
 | 重试 | 新 `task_id`，不改原任务记录 |
 
@@ -255,16 +255,18 @@ class DispatchOutcome(BaseModel):
 ```python
 class DispatchService(Service):
     async def plan(self, intent: DispatchIntent) -> DispatchPlan: ...
-    async def execute(self, plan: DispatchPlan) -> DispatchOutcome: ...
-    async def dispatch(self, intent: DispatchIntent) -> DispatchOutcome: ...
+    async def execute(self, plan: DispatchPlan) -> DispatchHandle: ...
+    async def dispatch(self, intent: DispatchIntent) -> DispatchHandle: ...
+    async def outcome(self, dispatch_id: str) -> DispatchOutcome: ...
     async def cancel(self, dispatch_id: str) -> None: ...
 ```
 
 | 方法 | 语义 |
 | --- | --- |
 | `plan()` | 只生成计划，不执行。`suggest` 模式的主路径 |
-| `execute()` | 执行已有计划（Aliya 确认后调用），幂等 |
-| `dispatch()` | `plan` + `execute`，仅在 `auto` 模式下由内部使用 |
+| `execute()` | 执行已有计划（Aliya 确认后调用），幂等；提交是异步的，返回 `DispatchHandle` 回执，整批结果由 `dispatch.finished` 事件携带 `DispatchOutcome` 送达 |
+| `dispatch()` | `plan` + `execute`，仅在 `auto` 模式下由内部使用；同样返回 `DispatchHandle` |
+| `outcome()` | 按 `dispatch_id` 同步拉取整批结果；主动拉取的兜底路径，正常链路等事件 |
 | `cancel()` | 取消该批次所有未完成任务 |
 
 ---
