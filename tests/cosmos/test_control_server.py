@@ -258,6 +258,39 @@ async def test_deliver_is_deduplicated(
 
 
 @pytest.mark.asyncio
+async def test_deliver_dedupe_survives_reconnect(
+    control_server: ControlServerService,
+    socket_path: Path,
+    fake_control: FakeControl,
+) -> None:
+    """断线丢响应后客户端会重放：去重必须跨会话，补发只返回上次结果，不再执行。"""
+    request = RpcRequest(
+        id="1",
+        method="deliver",
+        params={"text": "在吗", "session_id": "s1", "client_msg_id": "c1"},
+    )
+    reader, writer = await asyncio.open_unix_connection(socket_path)
+    await hello(reader, writer)
+    writer.write(request.model_dump_json().encode() + b"\n")
+    await writer.drain()
+    assert parse_rpc_line((await reader.readline()).decode()).type == "result"
+    writer.close()
+    await writer.wait_closed()
+
+    reader2, writer2 = await asyncio.open_unix_connection(socket_path)
+    try:
+        await hello(reader2, writer2)
+        writer2.write(request.model_dump_json().encode() + b"\n")
+        await writer2.drain()
+        response = parse_rpc_line((await reader2.readline()).decode())
+        assert response.type == "result"
+        assert fake_control.delivered == ["在吗"]
+    finally:
+        writer2.close()
+        await writer2.wait_closed()
+
+
+@pytest.mark.asyncio
 async def test_subscribe_passes_per_topic_cursors(
     control_server: ControlServerService,
     socket_path: Path,

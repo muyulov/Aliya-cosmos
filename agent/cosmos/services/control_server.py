@@ -88,8 +88,6 @@ class ControlSession:
         self.reader: asyncio.StreamReader = reader
         self.writer: asyncio.StreamWriter = writer
         self.pending: set[str] = set()
-        #: 本会话的请求去重表：client_msg_id 只对发起它的客户端有意义
-        self.dedupe: OrderedDict[str, object] = OrderedDict()
         self.events: asyncio.Queue[CosmosEvent] = asyncio.Queue(maxsize=outbox_limit)
         self.subscribed: asyncio.Event = asyncio.Event()
         self.topics: dict[str, int] = {}
@@ -116,6 +114,10 @@ class ControlServerService(Service):
         self._server: asyncio.AbstractServer | None = None
         self._sessions: set[ControlSession] = set()
         self._pending_inbound: OrderedDict[str, InboundEnvelope] = OrderedDict()
+        #: 跨会话的请求去重表：client_msg_id 只对发起它的客户端有意义。
+        #: 断线丢失响应后客户端会重放，去重必须跨会话才能让补发变成幂等返回，
+        #: 否则 deliver/notify 会被再次执行，用户收到重复回复。
+        self._dedupe: OrderedDict[str, object] = OrderedDict()
         self._socket_path: Path = Path(self._config.socket_path)
         self._token_value: str = ""
 
@@ -223,7 +225,6 @@ class ControlServerService(Service):
                 )
                 return
             caps = await self._control.handshake()
-            caps = await self._control.handshake()
             await self._send(
                 writer,
                 HelloOk(
@@ -314,11 +315,11 @@ class ControlServerService(Service):
             return
 
         client_msg_id = cast("object", message.params.pop("client_msg_id", None))
-        if isinstance(client_msg_id, str) and client_msg_id in session.dedupe:
+        if isinstance(client_msg_id, str) and client_msg_id in self._dedupe:
             log.debug("命中请求去重，直接返回上次结果", 方法=message.method, 请求=message.id)
             await self._send(
                 session.writer,
-                RpcResponse(id=message.id, result=session.dedupe[client_msg_id]),
+                RpcResponse(id=message.id, result=self._dedupe[client_msg_id]),
             )
             return
 
@@ -385,8 +386,8 @@ class ControlServerService(Service):
 
         payload = result.model_dump(mode="json") if isinstance(result, BaseModel) else result
         if isinstance(client_msg_id, str):
-            session.dedupe[client_msg_id] = payload
-            self._trim_dedupe(session)
+            self._dedupe[client_msg_id] = payload
+            self._trim_dedupe()
         log.debug(
             "RPC 请求完成",
             方法=message.method,
@@ -418,10 +419,9 @@ class ControlServerService(Service):
             return cast("object", await result)
         return result
 
-    @staticmethod
-    def _trim_dedupe(session: ControlSession) -> None:
-        while len(session.dedupe) > 500:
-            _ = session.dedupe.popitem(last=False)
+    def _trim_dedupe(self) -> None:
+        while len(self._dedupe) > 500:
+            _ = self._dedupe.popitem(last=False)
 
     async def _pump_inbound(self, session: ControlSession) -> None:
         # 重连先补发未确认的入站消息；客户端按 message_id 去重，保证至少一次。

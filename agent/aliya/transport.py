@@ -104,20 +104,47 @@ class RemoteControl:
         self._clock_offset: timedelta = timedelta(0)
         #: 握手前的回退时区：优先用本地配置的 clock.tz，未配置时跟随本机。
         self._server_tz: tzinfo = (
-            _parse_timezone(timezone, fallback=local_timezone())
-            if timezone
-            else local_timezone()
+            _parse_timezone(timezone, fallback=local_timezone()) if timezone else local_timezone()
         )
         self._server_timezone: str = str(self._server_tz)
         #: 握手时确定的时区；now() 必须按它还原，否则跨时区会差几个小时。
         self._read_task: asyncio.Task[None] | None = None
-        self._reconnect_task: asyncio.Task[None] | None = None
+        #: 当前在跑的连接循环（断线重连或首次连接）。并发调用共享它，避免两条循环
+        #: 各开一条真连接、互相挤占 max_clients=1 的名额。
+        self._connect_task: asyncio.Task[None] | None = None
 
     # ---------- 连接 ----------
 
-    async def connect(self) -> None:
+    async def connect(self, *, deadline: float | None = None) -> None:
+        """确保已连接；deadline 秒内未建立则抛 ConnectionError（缺省一直重试）。
+
+        并发调用共享同一条连接循环：第一个调用者启动循环，其余跟随它等待，
+        避免两条循环各自握手出一条真连接。
+        """
         if self._connected:
             return
+        task = self._connect_task
+        if task is not None and not task.done():
+            # 已有连接循环在跑（断线重连或并发调用）：跟随它，deadline 只约束本次等待。
+            # shield 防止跟随者超时把领导者的循环一起取消。
+            shielded = asyncio.shield(task)
+            try:
+                if deadline is None:
+                    await shielded
+                else:
+                    await asyncio.wait_for(shielded, timeout=deadline)
+            except TimeoutError:
+                raise ConnectionError(f"控制面在 {deadline} 秒内不可达") from None
+            if not self._connected:
+                raise ConnectionError("控制面连接循环已结束但未建立连接")
+            return
+        # 单线程事件循环内检查与抢占之间没有 await，并发调用只会产生一个领导者。
+        self._connect_task = asyncio.create_task(self._connect_loop(deadline))
+        await asyncio.shield(self._connect_task)
+
+    async def _connect_loop(self, deadline: float | None) -> None:
+        loop = asyncio.get_running_loop()
+        expiry = None if deadline is None else loop.time() + deadline
         while not self._closed:
             try:
                 reader, writer = await asyncio.open_unix_connection(self._socket_path)
@@ -128,7 +155,9 @@ class RemoteControl:
                     错误类型=type(exc).__name__,
                     错误消息=str(exc),
                 )
-                await self._sleep_backoff()
+                self._raise_if_expired(expiry, deadline, loop)
+                remaining = None if expiry is None else max(expiry - loop.time(), 0.0)
+                await self._sleep_backoff(cap=remaining)
                 continue
             try:
                 capabilities = await self._hello(reader, writer)
@@ -142,7 +171,9 @@ class RemoteControl:
                 writer.close()
                 with contextlib.suppress(ConnectionResetError):
                     await writer.wait_closed()
-                await self._sleep_backoff()
+                self._raise_if_expired(expiry, deadline, loop)
+                remaining = None if expiry is None else max(expiry - loop.time(), 0.0)
+                await self._sleep_backoff(cap=remaining)
                 continue
             self._reader, self._writer = reader, writer
             self._capabilities = capabilities
@@ -160,18 +191,24 @@ class RemoteControl:
             await self._replay_outbox()
             return
 
+    @staticmethod
+    def _raise_if_expired(
+        expiry: float | None, deadline: float | None, loop: asyncio.AbstractEventLoop
+    ) -> None:
+        if expiry is not None and loop.time() >= expiry:
+            raise ConnectionError(f"控制面在 {deadline} 秒内不可达")
+
     async def close(self) -> None:
         self._closed = True
         if self._read_task is not None:
             _ = self._read_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._read_task
+            # 任务可能已带着异常结束（如连接循环超时）：gather 收尾，不让异常冒出 close。
+            await asyncio.gather(self._read_task, return_exceptions=True)
             self._read_task = None
-        if self._reconnect_task is not None:
-            _ = self._reconnect_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._reconnect_task
-            self._reconnect_task = None
+        if self._connect_task is not None:
+            _ = self._connect_task.cancel()
+            await asyncio.gather(self._connect_task, return_exceptions=True)
+            self._connect_task = None
         if self._writer is not None:
             self._writer.close()
             with contextlib.suppress(ConnectionResetError, TimeoutError):
@@ -198,13 +235,13 @@ class RemoteControl:
         偏移用本机钟与服务端时间求差，再用服务端时区还原墙钟，`now().hour`
         才是服务端时区里的钟点（主动时段的判断依赖它）。
         """
-        return (datetime.now().astimezone() + self._clock_offset).astimezone(
-            self._server_tz
-        )
+        return (datetime.now().astimezone() + self._clock_offset).astimezone(self._server_tz)
 
     async def call(self, method: str, params: dict[str, object]) -> object:
         if not self._connected:
-            await self.connect()
+            # 有界等待：控制面不可达时快速失败（可补发消息留在 outbox），
+            # 而不是让调用方的回合管线无限挂起。
+            await self.connect(deadline=self._timeout)
         request_id = uuid.uuid4().hex
         future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
@@ -273,7 +310,7 @@ class RemoteControl:
             self._fail_pending()
             if not self._closed:
                 log.warning("控制面连接断开，准备重连", 未完成请求=pending)
-                self._reconnect_task = asyncio.create_task(self._reconnect())
+                self._connect_task = asyncio.create_task(self._connect_loop(None))
 
     def _handle_line(self, line: str) -> None:
         message = parse_rpc_line(line)
@@ -316,18 +353,17 @@ class RemoteControl:
                 _ = future.exception()
         self._pending.clear()
 
-    async def _reconnect(self) -> None:
-        if self._closed:
-            return
-        await self.connect()
-
-    async def _sleep_backoff(self) -> None:
+    async def _sleep_backoff(self, *, cap: float | None = None) -> None:
+        delay = self._backoff_seconds
+        if cap is not None:
+            # 有 deadline 的循环不超时太深：退避不超过本次等待的剩余时间。
+            delay = min(delay, cap)
         log.debug(
             "控制面暂不可用，退避后重试",
             端点=self._socket_path,
-            退避秒=self._backoff_seconds,
+            退避秒=delay,
         )
-        await asyncio.sleep(self._backoff_seconds)
+        await asyncio.sleep(delay)
         self._backoff_seconds = min(self._backoff_seconds * 2, 30)
 
     async def _send(self, message: BaseModel) -> None:

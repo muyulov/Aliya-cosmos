@@ -38,6 +38,8 @@ class FakeServer:
         self.subscriptions: list[dict[str, int]] = []
         #: 置位后下一次 deliver 返回业务错误，用于验证 outbox 不无限重放
         self.reject_deliver: bool = False
+        #: 客户端握手次数：验证并发 connect 只建立一条真连接
+        self.connection_count: int = 0
         self._seen: set[str] = set()
         self._server: asyncio.AbstractServer | None = None
         self._writers: set[asyncio.StreamWriter] = set()
@@ -72,6 +74,7 @@ class FakeServer:
             await self._send(writer, Event(event=event.model_dump(mode="json")))
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.connection_count += 1
         self._writers.add(writer)
         try:
             hello = parse_rpc_line((await reader.readline()).decode())
@@ -168,6 +171,24 @@ def make_envelope(message_id: str) -> InboundEnvelope:
         ),
         conversation=ConversationContext(session_id="s1"),
     )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_connect_shares_single_connection(fake_server: FakeServer) -> None:
+    """并发 connect 只允许一个连接循环：两条真连接会互相挤占 max_clients=1 名额。"""
+    client = RemoteControl(str(fake_server.socket_path), token="t")
+    await asyncio.gather(client.connect(), client.connect())
+    assert fake_server.connection_count == 1
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_call_fails_fast_when_control_plane_unreachable(tmp_path: Path) -> None:
+    """控制面不可达时 call() 有界等待后抛 ConnectionError，而不是无限挂起。"""
+    client = RemoteControl(str(tmp_path / "missing.sock"), token="t", request_timeout=0.2)
+    with pytest.raises(ConnectionError):
+        await client.call("now", {})
+    await client.close()
 
 
 @pytest.mark.asyncio
