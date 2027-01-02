@@ -341,9 +341,7 @@ async def wait_until(predicate: Callable[[], bool], *, timeout: float = 2.0) -> 
     raise AssertionError("等待条件超时")
 
 
-def presence_event(
-    sequence: int, *, typing: bool, at: datetime | None = None
-) -> CosmosEvent:
+def presence_event(sequence: int, *, typing: bool, at: datetime | None = None) -> CosmosEvent:
     """构造一条带输入状态的 presence.changed 事件。"""
     readable = ReadablePresence(summary="你在线，正在输入", tone="engaged")
     now = at or datetime.now(UTC)
@@ -1140,7 +1138,7 @@ def test_全部空闲的平板不进上下文(tmp_path: Path) -> None:
         llm=FakeLLM(),
         config=make_config(tmp_path),
     )
-    runtime._desktop = DesktopSnapshot(
+    runtime._control_state.desktop = DesktopSnapshot(
         generated_at=datetime.now(UTC),
         summary="5 个工具，5 个空闲",
         entries=[_desktop_entry("idle") for _ in range(5)],
@@ -1154,7 +1152,7 @@ def test_有任务在跑时平板仍进上下文(tmp_path: Path) -> None:
         llm=FakeLLM(),
         config=make_config(tmp_path),
     )
-    runtime._desktop = DesktopSnapshot(
+    runtime._control_state.desktop = DesktopSnapshot(
         generated_at=datetime.now(UTC),
         summary="2 个工具，1 个空闲，1 个正在忙",
         entries=[_desktop_entry("idle"), _desktop_entry("running")],
@@ -1302,8 +1300,7 @@ async def test_ticker_requires_semantic_preference(tmp_path: Path) -> None:
         messages = llm.messages
         assert isinstance(messages, list)
         assert any(
-            "现在是" in str(message.get("content"))
-            and "距上次对话" in str(message.get("content"))
+            "现在是" in str(message.get("content")) and "距上次对话" in str(message.get("content"))
             for message in messages
         )
     finally:
@@ -1419,8 +1416,33 @@ def test_world_inference_drops_older_revision(tmp_path: Path) -> None:
 
     runtime._cache_event(event(2, "新结论"))
     runtime._cache_event(event(1, "旧结论"))
-    assert runtime._world is not None
-    assert runtime._world.snapshot == "新结论"
+    assert runtime._control_state.world is not None
+    assert runtime._control_state.world.snapshot == "新结论"
+
+
+@pytest.mark.asyncio
+async def test_refresh_world_updates_cached_state(tmp_path: Path) -> None:
+    """手动刷新世界必须写回 ControlState，否则后续回合一直读旧推演。"""
+    control = FakeControl()
+    view = WorldInference(
+        inference_id="i9",
+        generated_at=datetime.now(UTC),
+        snapshot="刷新后的结论",
+        hypotheses=[Hypothesis(statement="她可能饿了", confidence=0.9, basis="时间")],
+    )
+
+    async def refresh() -> WorldInference | None:
+        return view
+
+    control.refresh_world = refresh  # type: ignore[method-assign]
+    runtime = AliyaRuntime(
+        control=control,
+        llm=FakeLLM(),
+        config=make_config(tmp_path),
+    )
+    text = await runtime.refresh_world()
+    assert "刷新后的结论" in text
+    assert runtime._control_state.world is view
 
 
 def test_user_active_cancels_pending_proactive(tmp_path: Path) -> None:
@@ -1430,7 +1452,7 @@ def test_user_active_cancels_pending_proactive(tmp_path: Path) -> None:
         config=make_config(tmp_path),
     )
     turn = TurnContext(user_text="（现在没有人说话。）", proactive=True, origin="proactive")
-    runtime._pending_proactive = [turn]
+    runtime._proactive_planned.plan(turn)
     runtime._cache_event(
         CosmosEvent(
             event_id="e1",
@@ -1441,7 +1463,7 @@ def test_user_active_cancels_pending_proactive(tmp_path: Path) -> None:
         )
     )
     assert turn.canceled is True
-    assert runtime._pending_proactive == []
+    assert runtime._proactive_planned.count == 0
 
 
 @pytest.mark.asyncio
@@ -1578,8 +1600,8 @@ async def test_due_intent_wakes_proactive_turn(tmp_path: Path) -> None:
         config=make_config(tmp_path),
     )
     await runtime._tick_once()
-    assert len(runtime._pending_proactive) == 1
-    turn = runtime._pending_proactive[0]
+    assert runtime._proactive_planned.count == 1
+    turn = runtime._proactive_planned.items[0]
     assert "问她面试怎么样" in turn.user_text
     # 触发时不删除，等回合正常结束后再结算；否则取消或失败会丢掉跟进。
     assert [item.text for item in store.load_intents()] == ["问她面试怎么样"]
@@ -1597,8 +1619,8 @@ async def test_canceled_intent_turn_is_rescheduled(tmp_path: Path) -> None:
         config=make_config(tmp_path),
     )
     await runtime._tick_once()
-    turn = runtime._pending_proactive[0]
-    runtime._cancel_pending_proactive()
+    turn = runtime._proactive_planned.items[0]
+    runtime._proactive_planned.cancel_all("测试")
     assert turn.canceled is True
     runtime._retry_intent(turn)
     intents = store.load_intents()
@@ -1636,9 +1658,7 @@ async def test_proactive_turn_without_message_cools_down(tmp_path: Path) -> None
         await asyncio.wait_for(runtime.wait_idle(), timeout=2)
 
         assert control.proactive == []
-        decision = runtime._initiative.allows(
-            now=datetime.now(UTC), presence=None, link="up"
-        )
+        decision = runtime._initiative.allows(now=datetime.now(UTC), presence=None, link="up")
         assert decision.reason == "cooldown_silence"
     finally:
         await runtime.stop()
@@ -1666,9 +1686,7 @@ async def test_rejected_proactive_message_cools_down(tmp_path: Path) -> None:
         runtime._queue.put_nowait(turn)
         await asyncio.wait_for(runtime.wait_idle(), timeout=2)
 
-        decision = runtime._initiative.allows(
-            now=datetime.now(UTC), presence=None, link="up"
-        )
+        decision = runtime._initiative.allows(now=datetime.now(UTC), presence=None, link="up")
         assert decision.reason == "cooldown_rejected"
     finally:
         await runtime.stop()
@@ -1693,7 +1711,7 @@ async def test_proactive_prompt_includes_concrete_material(tmp_path: Path) -> No
 
     await runtime._tick_once()
 
-    turn = runtime._pending_proactive[0]
+    turn = runtime._proactive_planned.items[0]
     assert "具体是：上次没说完的排障" in turn.user_text
 
 
@@ -1716,8 +1734,8 @@ async def test_preference_threshold_below_long_gap_still_fires(tmp_path: Path) -
 
     await runtime._tick_once()
 
-    assert len(runtime._pending_proactive) == 1
-    assert "上次没说完的排障" in runtime._pending_proactive[0].user_text
+    assert runtime._proactive_planned.count == 1
+    assert "上次没说完的排障" in runtime._proactive_planned.items[0].user_text
 
 
 @pytest.mark.asyncio
@@ -1765,11 +1783,11 @@ async def test_proactive_respects_min_silence_after_user_speaks(tmp_path: Path) 
     runtime._last_user_at = datetime.now(UTC) - timedelta(seconds=30)
 
     await runtime._tick_once()
-    assert runtime._pending_proactive == []
+    assert runtime._proactive_planned.count == 0
 
     runtime._last_user_at = datetime.now(UTC) - timedelta(minutes=11)
     await runtime._tick_once()
-    assert len(runtime._pending_proactive) == 1
+    assert runtime._proactive_planned.count == 1
 
 
 @pytest.mark.asyncio
@@ -1792,7 +1810,7 @@ async def test_proactive_prompt_recalls_unanswered_history(tmp_path: Path) -> No
 
     await runtime._tick_once()
 
-    turn = runtime._pending_proactive[0]
+    turn = runtime._proactive_planned.items[0]
     assert "已经主动找过对方 2 次" in turn.user_text
     assert "睡不着" in turn.user_text
 
@@ -1821,7 +1839,7 @@ async def test_canceled_intent_does_not_revive_after_explicit_cancel(tmp_path: P
         config=make_config(tmp_path),
     )
     await runtime._tick_once()
-    turn = runtime._pending_proactive[0]
+    turn = runtime._proactive_planned.items[0]
     assert store.cancel_intent("面试") is True
     runtime._retry_intent(turn)
     assert store.load_intents() == []
@@ -1937,7 +1955,7 @@ def runtime_with_world(view: WorldInference) -> AliyaRuntime:
         llm=cast("LLMService", cast("object", None)),
         config=AgentAliyaSettings(),
     )
-    runtime._world = view
+    runtime._control_state.world = view
     return runtime
 
 
@@ -2072,7 +2090,7 @@ async def test_回写使用回合开始时的世界快照() -> None:
     runtime._bind_turn(turn)
 
     # 回合中途推演更新成另一个建议，不应改变这一回合的归因
-    runtime._world = WorldInference.model_validate(
+    runtime._control_state.world = WorldInference.model_validate(
         {
             "inference_id": "i7",
             "generated_at": datetime.now(UTC),

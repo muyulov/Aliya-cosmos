@@ -12,7 +12,7 @@ from typing import cast
 
 from loguru import logger
 
-from agent.aliya.life.models import ActivityState
+from agent.aliya.life.models import Activity, ActivityState
 from core.timeutil import local_timezone
 
 STATE_FILE = "activity.json"
@@ -37,6 +37,7 @@ class ActivityStore:
         self._dir: Path = Path(root)
         self._dir.mkdir(parents=True, exist_ok=True)
         self._path: Path = self._dir / STATE_FILE
+        self._tmp_path: Path = self._path.with_suffix(".json.tmp")
         self._log_path: Path = self._dir / LOG_FILE
         self._energy_start: float = energy_start
         #: 时间来源由调用方注入（生产走控制面校准，测试可给固定时间）。
@@ -49,18 +50,14 @@ class ActivityStore:
 
     def _load_unlocked(self) -> ActivityState:
         if not self._path.exists():
-            return ActivityState(
-                energy=self._energy_start, updated_at=self._now()
-            )
+            return ActivityState(energy=self._energy_start, updated_at=self._now())
         try:
             raw = self._path.read_text(encoding="utf-8")
             return ActivityState.model_validate_json(raw)
         except (OSError, ValueError) as exc:
             logger.warning("活动状态损坏，备份后重建", 原因=str(exc))
             self._backup_broken()
-            return ActivityState(
-                energy=self._energy_start, updated_at=self._now()
-            )
+            return ActivityState(energy=self._energy_start, updated_at=self._now())
 
     def _backup_broken(self) -> None:
         """把读不动的状态另存一份，避免下一轮再撞同一个坑。"""
@@ -71,12 +68,93 @@ class ActivityStore:
             logger.warning("活动状态备份失败，直接重建", 原因=str(exc))
 
     async def save(self, state: ActivityState) -> None:
+        async with self._lock:
+            self._prepare_save(state)
+            await asyncio.to_thread(os.replace, self._tmp_path, self._path)
+
+    def _prepare_save(self, state: ActivityState) -> None:
+        """锁内写临时文件；os.replace 由调用方丢线程执行，不占事件循环。"""
         state.updated_at = self._now()
         payload = state.model_dump_json(indent=2, ensure_ascii=False)
+        _ = self._tmp_path.write_text(payload, encoding="utf-8")
+
+    async def update(self, mutator: Callable[[ActivityState], bool]) -> ActivityState:
+        """在锁内完成「读-改-写」；mutator 返回 False 表示本轮无需落盘。
+
+        生活状态被入站、巡检与活动 worker 三条链路并发读写，各自手写
+        「重读再存」会互相覆盖；所有变更统一走这一个入口。
+        """
         async with self._lock:
-            tmp = self._path.with_suffix(".json.tmp")
-            _ = tmp.write_text(payload, encoding="utf-8")
-            await asyncio.to_thread(os.replace, tmp, self._path)
+            state = self._load_unlocked()
+            if mutator(state) is False:
+                return state
+            self._prepare_save(state)
+            await asyncio.to_thread(os.replace, self._tmp_path, self._path)
+            return state
+
+    async def mark_interrupted(self, now: datetime) -> tuple[ActivityState, Activity | None]:
+        """只标第一次打断：同一活动里连发消息不反复记，也不反复暂停计时。
+
+        返回最新状态与本次真正被打断的活动；已被打断过的调用返回 None。
+        """
+        marked: list[Activity] = []
+
+        def mutate(state: ActivityState) -> bool:
+            current = state.current
+            if current is None or current.interrupted_at is not None:
+                return False
+            current.interrupted_at = now
+            # 被打断时暂停计时：这一轮对话结束后再恢复，别让聊天吃掉活动时间
+            current.pause(now)
+            marked.append(current)
+            return True
+
+        state = await self.update(mutate)
+        return state, (marked[0] if marked else None)
+
+    async def resume_current(self, now: datetime) -> ActivityState:
+        """用户这一轮聊完，恢复被打断活动的计时；没有暂停中的活动则不动。"""
+
+        def mutate(state: ActivityState) -> bool:
+            current = state.current
+            if current is None or current.paused_at is None:
+                return False
+            current.resume(now)
+            return True
+
+        return await self.update(mutate)
+
+    async def finish_turn(self, activity_id: str, note: str = "") -> ActivityState:
+        """回写「这件活动跑过回合」；必须重读状态，避免把已结束的活动写回来。
+
+        活动已经先收尾时，把结果备注补进流水，别让它随回合一起丢掉。
+        """
+
+        def mutate(state: ActivityState) -> bool:
+            current = state.current
+            if current is None or current.id != activity_id:
+                return False
+            current.turn_done = True
+            if note and not current.notes:
+                current.notes = note[:160]
+            return True
+
+        state = await self.update(mutate)
+        current = state.current
+        if note and (current is None or current.id != activity_id):
+            # 流水是独立于状态文件的 append-only jsonl，且 annotate 自带
+            # 「已有备注则跳过」幂等；锁外补写不构成对状态一致性的威胁。
+            await self.annotate(activity_id, note)
+        return state
+
+    async def mark_reflected(self, day: str) -> ActivityState:
+        """记下日终反思已尝试的日期；失败也记，否则模型不可用时会每 tick 重试。"""
+
+        def mutate(state: ActivityState) -> bool:
+            state.last_reflection_date = day
+            return True
+
+        return await self.update(mutate)
 
     async def append(
         self,

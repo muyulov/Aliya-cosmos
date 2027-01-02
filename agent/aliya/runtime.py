@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from openai.types.chat import ChatCompletionMessageParam
 
+from agent.aliya.control_state import ControlState
 from agent.aliya.initiative import Initiative, PreferenceGate, TimeSignals
 from agent.aliya.life.loop import LifeDecision, LifeLoop
 from agent.aliya.life.models import ActivityState
@@ -40,8 +41,6 @@ from agent.aliya.turn.postcheck import check
 from agent.aliya.turn.runner import TurnRunner
 from agent.aliya.turn.tools import build_tools
 from agent.cosmos.contracts import (
-    AgentProgress,
-    AgentRuntimeState,
     AliyaContext,
     CosmosEvent,
     DesktopSnapshot,
@@ -188,12 +187,8 @@ def _moment_text(
         )
     if state is not None and state.moving is not None:
         if state.place != state.moving.from_:
-            return (
-                f"你正走在{place_name(state.place)}，往{place_name(state.moving.to)}去"
-            )
-        return (
-            f"你正从{place_name(state.moving.from_)}去{place_name(state.moving.to)}，还没到"
-        )
+            return f"你正走在{place_name(state.place)}，往{place_name(state.moving.to)}去"
+        return f"你正从{place_name(state.moving.from_)}去{place_name(state.moving.to)}，还没到"
     if state is not None and state.settle_until is not None and now < state.settle_until:
         if state.last_finished_title:
             return f"你刚忙完{state.last_finished_title}，正在收尾，还没开始下一件事。"
@@ -217,6 +212,46 @@ def remember_result(payload: Mapping[str, object], counts: dict[str, int]) -> No
     dispatch_id = _text(payload.get("dispatch_id"))
     if dispatch_id:
         counts[dispatch_id] = counts.get(dispatch_id, 0) + 1
+
+
+class PlannedProactive:
+    """待执行主动回合的登记簿：ticker 登记、worker 摘除、用户动作统一取消。
+
+    增、删、清全部经由这一个对象；此前三方直接操作同一份裸列表，
+    归属全靠口头约定。
+    """
+
+    def __init__(self) -> None:
+        self._items: list[TurnContext] = []
+
+    @property
+    def items(self) -> tuple[TurnContext, ...]:
+        return tuple(self._items)
+
+    @property
+    def count(self) -> int:
+        return len(self._items)
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
+
+    def plan(self, turn: TurnContext) -> None:
+        self._items.append(turn)
+
+    def unplan(self, turn: TurnContext) -> None:
+        with contextlib.suppress(ValueError):
+            self._items.remove(turn)
+
+    def cancel_all(self, reason: str = "-") -> int:
+        """用户刚有动作：取消尚未开始的主动回合，不打断进行中的回合。"""
+        if not self._items:
+            return 0
+        count = len(self._items)
+        for pending in self._items:
+            pending.canceled = True
+        self._items.clear()
+        log.info("用户有动作，已取消待执行的主动回合", 数量=count, 原因=reason)
+        return count
 
 
 def batch_needs_report(outcome: Mapping[str, object], reported: int) -> bool:
@@ -308,9 +343,7 @@ class AliyaRuntime:
         self._config: AgentAliyaSettings = config
         #: 控制面不可用时的回退时区；正常路径一律用 control.now()。
         self._tz: tzinfo = ZoneInfo(timezone) if timezone else local_timezone()
-        self._memory: MemoryStore = memory or MemoryStore(
-            config.memory.dir, now=self._now
-        )
+        self._memory: MemoryStore = memory or MemoryStore(config.memory.dir, now=self._now)
         self._queue: asyncio.Queue[TurnContext] = asyncio.Queue(maxsize=32)
         #: 入站泵的落点：消费循环要对入站带超时等待，直接超时 await 异步生成器会把它关掉
         self._inbound_queue: asyncio.Queue[InboundEnvelope] = asyncio.Queue(maxsize=256)
@@ -325,25 +358,19 @@ class AliyaRuntime:
         #: 供 wait_idle 观察的全局当前回合；并发 worker 下只代表「某一个在跑」。
         self._current_turn: TurnContext | None = None
         #: 工具调用所属回合；按 asyncio task 隔离，活动回合不会串到用户回合上。
-        self._turn_var: ContextVar[TurnContext | None] = ContextVar(
-            "aliya_turn", default=None
-        )
-        self._presence: ReadablePresence | None = None
-        self._desktop: DesktopSnapshot | None = None
-        self._world: WorldInference | None = None
-        self._agent_states: dict[str, AgentRuntimeState] = {}
-        self._progress: dict[str, AgentProgress] = {}
-        self._pending_proactive: list[TurnContext] = []
+        self._turn_var: ContextVar[TurnContext | None] = ContextVar("aliya_turn", default=None)
+        #: 控制面观测状态：事件消费链路是唯一写者，其余循环只读
+        self._control_state = ControlState()
+        #: 待执行的主动回合：ticker 登记、worker 摘除、用户动作统一取消
+        self._proactive_planned = PlannedProactive()
         #: 每个 dispatch 已通过 agent.result 汇报过的任务数，用于整批去重
         self._reported_by_dispatch: dict[str, int] = {}
         #: 主动开口的延后窗口；到点后清空并恢复常规判断。
         self._defer_until: datetime | None = None
-        self._link: LinkState = "up"
         self._last_user_at: datetime | None = None
         #: 上一次真正发出消息的时刻；用户回合据此判断「隔了多久」。
         self._last_reply_at: datetime | None = None
         self._last_session_id: str = ""
-        self._task_count: int = 0
         self._crisis: bool = False
         #: 巡检与主动间隔的抖动来源；测试可白盒替换成固定种子。
         self._rng: Random = Random()
@@ -354,7 +381,10 @@ class AliyaRuntime:
         self._mcp: MCPManager | None = None
         self._skills: SkillLibrary = SkillLibrary()
         self._started: bool = False
-        self._pending_inbound: int = 0
+        #: 未收口的入站消息数：pump 入队前 +1，消费循环收口（分派/丢弃/失败）时 −1。
+        #: 「已收口」是推导谓词（_inbound_settled），不是维护出来的标志，
+        #: 因此不存在清零/置位协议本身的时序缝隙。
+        self._inbound_in_flight: int = 0
         self._closed: asyncio.Event = asyncio.Event()
         # ---------- 生活层：活动、移动与精力 ----------
         self._life_queue: asyncio.Queue[TurnContext] | None = None
@@ -529,10 +559,12 @@ class AliyaRuntime:
 
     async def _prime_state(self) -> None:
         """启动时拉一次状态，避免主动回合在首个事件到达前没有任何上下文。"""
+        desktop: DesktopSnapshot | None = None
+        task_count = 0
         try:
-            self._desktop = await self._control.describe_desktop()
-            self._task_count = sum(
-                1 for entry in self._desktop.entries if entry.status in {"running", "queued"}
+            desktop = await self._control.describe_desktop()
+            task_count = sum(
+                1 for entry in desktop.entries if entry.status in {"running", "queued"}
             )
         except Exception as exc:
             log.debug(
@@ -540,32 +572,32 @@ class AliyaRuntime:
                 错误类型=type(exc).__name__,
                 错误消息=str(exc),
             )
+        world: WorldInference | None = None
         try:
-            view = await self._control.get_world_view()
+            world = await self._control.get_world_view()
         except Exception as exc:
             log.debug(
                 "启动拉取世界推理失败，按无缓存继续",
                 错误类型=type(exc).__name__,
                 错误消息=str(exc),
             )
-        else:
-            if view is not None:
-                _ = self._accept_world(view)
+        link: LinkState = "up"
         try:
-            self._link = await self._control.get_link_state()
+            link = await self._control.get_link_state()
         except Exception as exc:
             log.debug(
                 "启动拉取链路状态失败，按 up 继续",
                 错误类型=type(exc).__name__,
                 错误消息=str(exc),
             )
+        presence: ReadablePresence | None = None
         try:
             fetch = getattr(self._control, "fetch_presence", None)
             if fetch is None:
                 snapshot = self._control.get_presence()
             else:
                 snapshot = await cast(Callable[[], Awaitable[PresenceSnapshot]], fetch)()
-            self._presence = snapshot.readable
+            presence = snapshot.readable
             typing_status = snapshot.availability.get("typing")
             if typing_status is None or typing_status.available:
                 self._typing = snapshot.fields.typing.is_typing
@@ -575,6 +607,13 @@ class AliyaRuntime:
                 错误类型=type(exc).__name__,
                 错误消息=str(exc),
             )
+        self._control_state.prime(
+            desktop=desktop,
+            world=world,
+            link=link,
+            presence=presence,
+            task_count=task_count,
+        )
 
     async def _recover_unanswered(self) -> None:
         """启动时补跑已落盘但未回复的回合；幂等键为 message_id。"""
@@ -588,7 +627,7 @@ class AliyaRuntime:
                 session_id=stored.session_id,
                 message_id=stored.message_id,
                 last_reply_at=self._last_reply_at,
-                presence=format_presence(self._presence),
+                presence=format_presence(self._control_state.presence),
                 tasks=self._tasks_text(),
                 desktop=self._desktop_text(),
                 world=self._world_text(),
@@ -618,15 +657,24 @@ class AliyaRuntime:
     async def wait_closed(self) -> None:
         _ = await self._closed.wait()
 
+    def _inbound_settled(self) -> bool:
+        """入站链路是否已收口：没有未收口消息，队列与暂存都空。
+
+        计数在 pump 入队之前就 +1（覆盖 put 挂起与队列滞留），
+        到消息收口——分派成回合、重复丢弃或失败跳过——才 -1。
+        合并窗口的静默等待期间计数保持 > 0，观察者不会误判空闲。
+        """
+        return (
+            self._inbound_in_flight == 0
+            and self._inbound_queue.empty()
+            and not self._deferred_inbound
+        )
+
     async def wait_idle(self) -> None:
         """等待当前入站与队列中的回合处理完。"""
         await asyncio.sleep(0.02)
         while (
-            self._pending_inbound > 0
-            or bool(self._deferred_inbound)
-            or not self._inbound_queue.empty()
-            or not self._queue.empty()
-            or self._current_turn is not None
+            not self._inbound_settled() or not self._queue.empty() or self._current_turn is not None
         ):
             await asyncio.sleep(0.01)
         await self._queue.join()
@@ -765,7 +813,7 @@ class AliyaRuntime:
         view = await self._control.refresh_world()
         if view is None:
             return "现在看不出什么"
-        _ = self._accept_world(view)
+        _ = self._control_state.accept_world(view)
         return self._world_text() or view.snapshot
 
     async def remember(self, note: str, kind: MemoryKind) -> str:
@@ -803,9 +851,7 @@ class AliyaRuntime:
             if intents:
                 lines.append(
                     "待跟进："
-                    + "；".join(
-                        f"{item.due_at:%m-%d %H:%M} {item.text}" for item in intents[:10]
-                    )
+                    + "；".join(f"{item.due_at:%m-%d %H:%M} {item.text}" for item in intents[:10])
                 )
         return "\n".join(lines) or "记忆里还是空的"
 
@@ -858,6 +904,10 @@ class AliyaRuntime:
             try:
                 async for envelope in self._control.inbound():
                     backoff = 1.0
+                    # 在途计数先于入队生效：put 因队列满挂起时也不会被算成空闲。
+                    # put 挂起中被取消会留下不对齐的 +1，但那只发生在 stop()
+                    # 关闭路径上，运行时随之终止，不影响运行期判定。
+                    self._inbound_in_flight += 1
                     await self._inbound_queue.put(envelope)
             except asyncio.CancelledError:
                 raise
@@ -872,15 +922,16 @@ class AliyaRuntime:
 
     async def _consume_inbound(self) -> None:
         while True:
-            envelope = (
-                self._deferred_inbound.popleft()
-                if self._deferred_inbound
-                else await self._inbound_queue.get()
-            )
-            self._pending_inbound += 1
+            if self._deferred_inbound:
+                envelope = self._deferred_inbound.popleft()
+            else:
+                envelope = await self._inbound_queue.get()
             message_id = envelope.message.message_id
+            burst: Burst | None = None
             try:
                 if not await self._accept_inbound(envelope):
+                    # 重复或落盘失败：这条消息不会再变成回合，离开管道
+                    self._inbound_in_flight -= 1
                     continue
                 burst = Burst.open(envelope, now=time.monotonic())
                 await self._fill_burst(burst)
@@ -888,8 +939,14 @@ class AliyaRuntime:
             except Exception:
                 # 单条消息处理失败不能让入站消费永久停摆。
                 log.exception("处理入站消息失败，跳过该条", 消息=message_id)
+                if burst is None:
+                    # 主消息在入账阶段就抛了：它不会变成回合，也算收口
+                    self._inbound_in_flight -= 1
             finally:
-                self._pending_inbound -= 1
+                if burst is not None:
+                    # 收口扣减：主消息连同合并窗口吸收的消息一起离开管道；
+                    # 被暂存的跨会话消息保持计数，等它们自己被分派时再扣
+                    self._inbound_in_flight -= len(burst)
 
     async def _accept_inbound(self, envelope: InboundEnvelope) -> bool:
         """记账、回执并刷新状态；重复消息直接确认后丢弃。"""
@@ -923,12 +980,12 @@ class AliyaRuntime:
         self._last_session_id = message.session_id
         self._last_user_at = message.at or self._now()
         self._initiative.record_user_reply()
-        self._cancel_pending_proactive()
-        self._task_count = len(envelope.tasks)
+        self._proactive_planned.cancel_all("用户消息")
+        self._control_state.observe_inbound(
+            presence=envelope.presence, task_count=len(envelope.tasks)
+        )
         # 消息已经发出，说明这一批输入结束；之后新的 typing 事件再刷新。
         self._typing = False
-        if envelope.presence is not None:
-            self._presence = envelope.presence
         return True
 
     async def _fill_burst(self, burst: Burst) -> None:
@@ -938,9 +995,7 @@ class AliyaRuntime:
             burst.stop_reason = "crisis"
             return
         while True:
-            timeout = burst.wait_seconds(
-                now=time.monotonic(), typing=self._typing, config=config
-            )
+            timeout = burst.wait_seconds(now=time.monotonic(), typing=self._typing, config=config)
             if timeout is None:
                 burst.stop_reason = burst.close_reason(typing=self._typing, config=config)
                 return
@@ -953,7 +1008,16 @@ class AliyaRuntime:
                 self._deferred_inbound.append(following)
                 burst.stop_reason = "session_changed"
                 return
-            if not await self._accept_inbound(following):
+            try:
+                accepted = await self._accept_inbound(following)
+            except Exception:
+                # 入账抛异常时这条 follower 不会进 burst：先扣减再上抛，
+                # 否则 pump 的 +1 永远等不到收口，空闲判定会永久失效。
+                self._inbound_in_flight -= 1
+                raise
+            if not accepted:
+                # 重复或落盘失败：这条 follower 同样离开管道，扣减计数。
+                self._inbound_in_flight -= 1
                 continue
             burst.add(following, now=time.monotonic())
             if _is_crisis(following.message.text):
@@ -974,27 +1038,16 @@ class AliyaRuntime:
         self._crisis = _is_crisis(envelope.message.text)
         # 只标第一次打断：同一活动里连发消息不该反复说「被叫了一下」
         interrupted = None
-        if (
-            self._life_state is not None
-            and self._life_state.current is not None
-            and self._life_state.current.interrupted_at is None
-        ):
-            interrupted = self._life_state.current
-            now = self._now()
-            interrupted.interrupted_at = now
-            # 被打断时暂停计时：这一轮对话结束后再恢复，别让聊天吃掉她的活动时间
-            interrupted.pause(now)
-            if self._life_store is not None:
-                await self._life_store.save(self._life_state)
+        if self._life_store is not None:
+            # 打断判断在 store 锁内重读最新状态，不依赖可能过期的缓存
+            self._life_state, interrupted = await self._life_store.mark_interrupted(self._now())
         turn = TurnContext.from_envelope(envelope)
         turn.crisis = self._crisis
         turn.last_reply_at = self._last_reply_at
         if len(burst) > 1:
             # 合并回合只写一条 `:reply`；同批次的消息 id 交给回合收尾统一登记。
-            turn.source_message_ids = tuple(
-                item.message.message_id for item in burst.envelopes
-            )
-        turn.presence = turn.presence or format_presence(self._presence)
+            turn.source_message_ids = tuple(item.message.message_id for item in burst.envelopes)
+        turn.presence = turn.presence or format_presence(self._control_state.presence)
         turn.tasks = turn.tasks or self._tasks_text()
         turn.desktop = self._desktop_text()
         turn.world = self._world_text()
@@ -1021,15 +1074,6 @@ class AliyaRuntime:
             # 时钟来源不一致时不做比较，宁可按新状态处理，不阻断输入状态。
             return True
 
-    @staticmethod
-    def _typing_of(payload: Mapping[str, object]) -> bool | None:
-        """从 presence.changed 载荷取输入状态；结构不符或字段关闭时返回 None。"""
-        snapshot = _mapping(payload.get("snapshot"))
-        fields = _mapping(snapshot.get("fields"))
-        typing = _mapping(fields.get("typing"))
-        value = typing.get("is_typing")
-        return value if isinstance(value, bool) else None
-
     async def _consume_events(self) -> None:
         try:
             cursors = self._memory.load_cursors()
@@ -1053,7 +1097,7 @@ class AliyaRuntime:
                     turn = TurnContext(
                         user_text=event_brief(event),
                         session_id=self._last_session_id,
-                        presence=format_presence(self._presence),
+                        presence=format_presence(self._control_state.presence),
                         tasks=self._tasks_text(),
                         desktop=self._desktop_text(),
                         world=self._world_text(),
@@ -1103,50 +1147,18 @@ class AliyaRuntime:
     def _cache_event(self, event: CosmosEvent) -> None:
         if event.topic == "agent.result":
             remember_result(event.payload, self._reported_by_dispatch)
-        elif event.topic == "presence.changed":
-            typing = self._typing_of(event.payload)
-            if typing is not None and self._typing_is_current(event.at):
-                self._typing = typing
-            try:
-                self._presence = ReadablePresence.model_validate(event.payload["readable"])
-            except (KeyError, ValueError):
-                return
-        elif event.topic == "link.state.changed":
-            state = event.payload.get("state")
-            if state in {"up", "unstable", "down"}:
-                self._link = cast("LinkState", state)
-        elif event.topic == "world.inference":
-            if not self._config.world.consume:
-                return
-            try:
-                view = WorldInference.model_validate(event.payload.get("inference"))
-            except (TypeError, ValueError):
-                return
-            _ = self._accept_world(view)
-        elif event.topic == "desktop.layout.changed":
-            try:
-                self._desktop = DesktopSnapshot.model_validate(event.payload)
-            except (TypeError, ValueError):
-                return
-        elif event.topic == "agent.state.changed":
-            try:
-                state = AgentRuntimeState.model_validate(event.payload)
-            except (TypeError, ValueError):
-                return
-            self._agent_states[state.agent_id] = state
-        elif event.topic == "agent.progress":
-            try:
-                progress = AgentProgress.model_validate(event.payload)
-            except (TypeError, ValueError):
-                return
-            self._progress[progress.task_id] = progress
-        elif event.topic == "user.active":
+            return
+        # 纯观测字段由 ControlState 落账；跨链路的 typing 与 user.active 在这里跟进
+        effect = self._control_state.apply_event(event, world_consume=self._config.world.consume)
+        if effect.typing is not None and self._typing_is_current(event.at):
+            self._typing = effect.typing
+        if effect.user_active:
             at = event.payload.get("at")
             if isinstance(at, str):
                 with contextlib.suppress(ValueError):
                     self._last_user_at = datetime.fromisoformat(at)
             self._initiative.record_user_reply()
-            self._cancel_pending_proactive()
+            self._proactive_planned.cancel_all("用户活跃")
 
     async def _enqueue(self, turn: TurnContext) -> bool:
         """只丢可丢弃的进度汇报；用户消息、主动回合与唤醒事件继续排队。"""
@@ -1158,35 +1170,6 @@ class AliyaRuntime:
                 return False
             return True
         await self._queue.put(turn)
-        return True
-
-    def _cancel_pending_proactive(self) -> None:
-        """用户刚有动作：取消尚未开始的主动回合，不打断进行中的回合。"""
-        if not self._pending_proactive:
-            return
-        count = len(self._pending_proactive)
-        for pending in self._pending_proactive:
-            pending.canceled = True
-        self._pending_proactive.clear()
-        log.info("用户有动作，已取消待执行的主动回合", 数量=count)
-
-    def _accept_world(self, view: WorldInference) -> bool:
-        """世界推理按 revision 单调更新，旧版本直接丢弃。"""
-        if self._world is not None and view.revision < self._world.revision:
-            log.debug(
-                "丢弃旧版本世界推理",
-                收到版本=view.revision,
-                当前版本=self._world.revision,
-            )
-            return False
-        self._world = view
-        log.debug(
-            "接受世界推理",
-            版本=view.revision,
-            置信度=view.confidence,
-            假设数=len(view.hypotheses),
-            行动窗口数=len(view.action_windows),
-        )
         return True
 
     async def _run_life_worker(self) -> None:
@@ -1211,46 +1194,26 @@ class AliyaRuntime:
                 self._turn_var.reset(token)
                 self._life_queue.task_done()
                 note = turn.replies[-1] if turn.replies else ""
-                await self._mark_activity_turn_done(
-                    turn.activity_id if succeeded else None, note
-                )
+                await self._mark_activity_turn_done(turn.activity_id if succeeded else None, note)
                 await self._publish_context()
 
-    async def _mark_activity_turn_done(
-        self, activity_id: str | None, note: str = ""
-    ) -> None:
-        """回写「这件活动跑过回合」；必须重读状态，避免把已结束的活动写回来。"""
+    async def _mark_activity_turn_done(self, activity_id: str | None, note: str = "") -> None:
+        """回写「这件活动跑过回合」；匹配与否由 ActivityStore 在锁内判断。"""
         if activity_id is None or self._life_store is None:
             return
-        latest = await self._life_store.load()
-        self._life_state = latest
-        if latest.current is None or latest.current.id != activity_id:
-            # 活动已经先收尾：把结果补到流水里，别让它随回合一起丢掉
-            if note:
-                await self._life_store.annotate(activity_id, note)
-            return
-        latest.current.turn_done = True
-        if note and not latest.current.notes:
-            latest.current.notes = note[:160]
-        await self._life_store.save(latest)
+        self._life_state = await self._life_store.finish_turn(activity_id, note)
 
     async def _resume_activity(self) -> None:
         """用户这一轮聊完，恢复被打断活动的计时。"""
         if self._life_store is None:
             return
-        latest = await self._life_store.load()
-        self._life_state = latest
-        if latest.current is None or latest.current.paused_at is None:
-            return
-        latest.current.resume(self._now())
-        await self._life_store.save(latest)
+        self._life_state = await self._life_store.resume_current(self._now())
 
     async def _run_worker(self) -> None:
         while True:
             turn = await self._queue.get()
             if turn.origin == "proactive":
-                with contextlib.suppress(ValueError):
-                    self._pending_proactive.remove(turn)
+                self._proactive_planned.unplan(turn)
                 if turn.canceled:
                     # 意图在触发时没有删除；被用户活动取消后推后重试。
                     self._retry_intent(turn)
@@ -1324,8 +1287,10 @@ class AliyaRuntime:
                     else:
                         log.info("回合结束", face=None, **fields)
                     await self._report_world_outcome(turn)
-                    # 队列空了再恢复：用户连发几条时，别在两条之间就把活动计时打开
-                    if self._queue.empty() and self._pending_inbound == 0:
+                    # 队列空了再恢复：用户连发几条时，别在两条之间就把活动计时打开。
+                    # 入站收口由 _inbound_settled() 推导：在途计数在收口时才扣减，
+                    # 覆盖「消息已入队还没消费」与「合并窗口静默等待」两个窗口。
+                    if self._queue.empty() and self._inbound_settled():
                         await self._resume_activity()
                     await self._publish_context()
                 except Exception:
@@ -1371,7 +1336,9 @@ class AliyaRuntime:
         due = self._memory.due_intents(now, limit=1)
         if not due:
             return False
-        allowed = self._initiative.allows(now=now, presence=self._presence, link=self._link)
+        allowed = self._initiative.allows(
+            now=now, presence=self._control_state.presence, link=self._control_state.link
+        )
         if not allowed.should_speak:
             log.debug("到期跟进暂缓", 原因=allowed.reason)
             return False
@@ -1384,7 +1351,7 @@ class AliyaRuntime:
                 "要不要说、说什么由你决定。"
             ),
             session_id=self._last_session_id,
-            presence=format_presence(self._presence),
+            presence=format_presence(self._control_state.presence),
             tasks=self._tasks_text(),
             desktop=self._desktop_text(),
             world=self._world_text(),
@@ -1394,7 +1361,7 @@ class AliyaRuntime:
             initiative_reason="你给自己安排的跟进",
         )
         self._bind_turn(turn)
-        self._pending_proactive.append(turn)
+        self._proactive_planned.plan(turn)
         _ = await self._enqueue(turn)
         log.info("到期跟进已排队", 内容=intent.text[:40], 到期=intent.due_at.isoformat())
         return True
@@ -1425,7 +1392,7 @@ class AliyaRuntime:
         # 生活状态机先走：说话节流只拦说话，不拦做事
         if self._config.life.enabled:
             await self._tick_life(now)
-        if not self._config.initiative.enabled or self._pending_proactive:
+        if not self._config.initiative.enabled or self._proactive_planned:
             return
         if self._defer_until is not None:
             if now < self._defer_until:
@@ -1435,16 +1402,16 @@ class AliyaRuntime:
         if await self._fire_due_intent(now):
             return
         allowed = self._initiative.allows(
-            now=now, presence=self._presence, link=self._link
+            now=now,
+            presence=self._control_state.presence,
+            link=self._control_state.link,
         )
         if not allowed.should_speak:
             log.debug("主动判断未通过", 原因=allowed.reason)
             return
         # 这里的延后与偏好门控只拦说话，不拦生活状态机
         state = self._initiative.state()
-        preference = self._preference_gate.match(
-            self._time_signals(now), avoid=state.last_reason
-        )
+        preference = self._preference_gate.match(self._time_signals(now), avoid=state.last_reason)
         if self._preference_gate.has_conditions:
             # 理由可以比 long_gap 更早成立，但用户刚说完话时不能立刻接一句。
             silence = _gap_seconds(now, self._last_user_at)
@@ -1460,9 +1427,7 @@ class AliyaRuntime:
                 return
             reason_key = "preference"
         else:
-            gap_decision = self._initiative.long_gap(
-                now=now, last_user_at=self._last_user_at
-            )
+            gap_decision = self._initiative.long_gap(now=now, last_user_at=self._last_user_at)
             if not gap_decision.should_speak:
                 log.debug("主动判断未通过", 原因=gap_decision.reason)
                 return
@@ -1488,7 +1453,7 @@ class AliyaRuntime:
         turn = TurnContext(
             user_text=user_text,
             session_id=self._last_session_id,
-            presence=format_presence(self._presence),
+            presence=format_presence(self._control_state.presence),
             tasks=self._tasks_text(),
             desktop=self._desktop_text(),
             world=self._world_text(),
@@ -1497,7 +1462,7 @@ class AliyaRuntime:
             initiative_reason=reason_text,
         )
         self._bind_turn(turn)
-        self._pending_proactive.append(turn)
+        self._proactive_planned.plan(turn)
         _ = await self._enqueue(turn)
         log.info(
             "主动回合已排队",
@@ -1539,9 +1504,7 @@ class AliyaRuntime:
             and self._activity_turn_allowed(now)
         ):
             place_info = (
-                self._life_adapter.place(state.place)
-                if self._life_adapter is not None
-                else None
+                self._life_adapter.place(state.place) if self._life_adapter is not None else None
             )
             scene = f"；{place_info.description}" if place_info and place_info.description else ""
             voyage_line = _voyage_line(
@@ -1609,10 +1572,7 @@ class AliyaRuntime:
         if not attempted:
             return
         # 失败也记下日期：否则模型不可用时会每个 tick 重试一次
-        latest = await self._life_store.load()
-        latest.last_reflection_date = now.date().isoformat()
-        self._life_state = latest
-        await self._life_store.save(latest)
+        self._life_state = await self._life_store.mark_reflected(now.date().isoformat())
         if not reflected or not self._config.memory.enabled:
             return
         for fact in reflected:
@@ -1630,9 +1590,15 @@ class AliyaRuntime:
             open_topics=topics,
             world=self._world_text() or "",
             desktop=self._desktop_text() or "",
-            presence=self._presence.summary if self._presence else "",
-            world_at=self._world.generated_at if self._world is not None else None,
-            desktop_at=self._desktop.generated_at if self._desktop is not None else None,
+            presence=self._control_state.presence.summary if self._control_state.presence else "",
+            world_at=self._control_state.world.generated_at
+            if self._control_state.world is not None
+            else None,
+            desktop_at=(
+                self._control_state.desktop.generated_at
+                if self._control_state.desktop is not None
+                else None
+            ),
         )
 
     async def _maybe_compress_memory(self) -> None:
@@ -1731,7 +1697,7 @@ class AliyaRuntime:
 
         工具清单本身由提示词里的工具索引提供，她想知道细节随时可以调 see_desktop。
         """
-        snapshot = self._desktop
+        snapshot = self._control_state.desktop
         if snapshot is None or not snapshot.summary.strip():
             return None
         if snapshot.entries and all(entry.status == "idle" for entry in snapshot.entries):
@@ -1741,14 +1707,18 @@ class AliyaRuntime:
     def _tasks_text(self) -> str | None:
         """把运行态与最近进度压成一段；只给展示名，不暴露 agent_id。"""
         lines: list[str] = []
-        running = sum(1 for state in self._agent_states.values() if state.status == "running")
-        queued = sum(1 for state in self._agent_states.values() if state.status == "queued")
+        running = sum(
+            1 for state in self._control_state.agent_states.values() if state.status == "running"
+        )
+        queued = sum(
+            1 for state in self._control_state.agent_states.values() if state.status == "queued"
+        )
         if running or queued:
             #: 这段会直接进她的上下文；用「你派出去的活」而不是「运行 N 个」，
             #: 免得她把调度器的队列状态照搬给对方。
             waiting = f"，{queued} 件还没开始" if queued else ""
             lines.append(f"你派出去的活：{running} 件在做{waiting}")
-        for progress in self._progress.values():
+        for progress in self._control_state.progress.values():
             detail = progress.step or progress.message
             if not detail:
                 continue
@@ -1762,7 +1732,7 @@ class AliyaRuntime:
         """把世界推理压成提示词可用的一段，不暴露内部标识。"""
         if not self._config.world.provide_context:
             return None
-        view = self._world
+        view = self._control_state.world
         if view is None:
             return None
         parts = [view.snapshot]
@@ -1815,7 +1785,7 @@ class AliyaRuntime:
 
     def _world_action(self) -> str | None:
         """把 action_choice 变成生活层的方向输入；只给方向，不直接排活动。"""
-        view = self._world
+        view = self._control_state.world
         if view is None or view.action_choice is None or not self._world_action_usable(view):
             return None
         return {
@@ -1828,7 +1798,7 @@ class AliyaRuntime:
         }[view.action_choice.action]
 
     def _world_action_target(self) -> str | None:
-        view = self._world
+        view = self._control_state.world
         if view is None or view.action_choice is None or not self._world_action_usable(view):
             return None
         return view.action_choice.target
@@ -1846,7 +1816,7 @@ class AliyaRuntime:
             inference_id = turn.world_inference_id
             action = turn.world_action
         else:
-            view = self._world
+            view = self._control_state.world
             choice = view.action_choice if view is not None else None
             if view is None or choice is None or not self._world_action_usable(view):
                 return
@@ -1915,7 +1885,7 @@ class AliyaRuntime:
         turn.system_sender = lambda text, turn=turn: self._send_system(turn, text)
         if turn.now is None:
             turn.now = self._now()
-        view = self._world
+        view = self._control_state.world
         if (
             view is not None
             and view.action_choice is not None
@@ -2073,22 +2043,18 @@ class AliyaRuntime:
                     ),
                     phase=phase_for(
                         now=now,
-                        tasks=self._task_count,
+                        tasks=self._control_state.task_count,
                         crisis=self._crisis,
                     ),
                     location=state.place if state is not None else None,
-                    location_name=(
-                        self._place_name(state.place) if state is not None else None
-                    ),
+                    location_name=(self._place_name(state.place) if state is not None else None),
                     activity=current.title if current is not None else None,
                     comms=(
                         self._life_adapter.comms_now(state.place, moving=state.moving)
                         if state is not None and self._life_adapter is not None
                         else None
                     ),
-                    free_minutes=(
-                        current.minutes_left(now) if current is not None else None
-                    ),
+                    free_minutes=(current.minutes_left(now) if current is not None else None),
                     since_minutes=(
                         max(0, round((now - current.started_at).total_seconds() / 60))
                         if current is not None
